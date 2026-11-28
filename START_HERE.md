@@ -1,3 +1,9 @@
+# Administrator password-only update
+
+The administrator signs in with username/email and password. Customer SMS OTP and employee password login are unchanged. Existing records and passwords are preserved.
+
+For an already configured Supabase project: in Authentication → Multi-Factor, turn OFF “Limit duration of AAL1 sessions” and save, so password sessions are not terminated after 15 minutes. TOTP may also be disabled there since this app no longer uses it. Existing enrolled factors are not deleted by this update. Sign out and back in after deployment. No secret or data migration is required.
+
 # Saradha Finance — free Render + Supabase test deployment
 
 This is a separate hosting copy. Keep your working Desktop/saradha-finance folder and its local Docker database. Nothing in this package uploads or replaces your local customer database.
@@ -78,7 +84,7 @@ Connection-string SSL switches are removed before the explicit verified TLS opti
 
 ## 5. Configure hosted authentication
 
-In Supabase, enable email/password authentication for Admin and employees, phone authentication for customers, and TOTP authenticator MFA for Admin. Set the Auth Site URL to the actual HTTPS URL returned by Render.
+In Supabase, enable email/password authentication for Admin and employees, phone authentication for customers, with password-only login for Admin. Set the Auth Site URL to the actual HTTPS URL returned by Render.
 
 For customer testing you have two options:
 
@@ -93,13 +99,13 @@ For fixed test numbers, enter the code you configured on the website; the hosted
 
 After Render reports a successful deployment, open its actual HTTPS URL. It should show Create your administrator.
 
-Privately reveal SETUP_KEY in Render's Environment page and enter it on the setup page. Choose a new hosted Admin username, your own staff email and a strong password. Sign in, then complete authenticator setup/verification on your own device. Admin business APIs and authenticated direct database reads require the Admin's aal2 verification.
+Privately reveal SETUP_KEY in Render's Environment page and enter it on the setup page. Choose a new hosted Admin username, your own staff email and a strong password. Sign in with your username/email and password. No authenticator code is required.
 
 Your existing local usernames/passwords do not automatically become hosted accounts. Create a demo employee through Admin → Account & access, then a sample customer using one configured test phone. Assign the employee, create a sample loan, and test a collection and matching customer receipt. Do not upload real customer records during this free test.
 
 Verify before sharing the demo:
 
-1. Admin signs in with password plus authenticator and can create/edit permitted records.
+1. Admin signs in with username/email and password and can create/edit permitted records.
 2. Employee sees only assigned customers, collections and receipts; no Admin controls or Trash access.
 3. Customer OTP opens only that customer's loans and receipts.
 4. Employee password reset expires, forces a different personal password and revokes old app sessions.
@@ -108,7 +114,7 @@ Verify before sharing the demo:
 7. Printed schedules/receipts and stored financial totals match.
 8. A manual redeployment retains the same hosted database records and still permits sign-in.
 
-Hosted Auth, MFA, SMS and the actual Supabase/Render network path are not considered verified until these live checks succeed.
+Hosted Auth, SMS and the actual Supabase/Render network path are not considered verified until these live checks succeed.
 
 ## 7. Free-service limits and recovery
 
@@ -122,7 +128,7 @@ Billing and usage limits are controlled by each provider. Review dashboards befo
 
 ## Validation completed for this package
 
-57 real PostgreSQL/HTTP checks pass, including the previous local flows plus Render-generated secrets, HTTPS origin, hidden public-config secrets, client-address rate limits, SSL-parameter override protection, an actual verified PostgreSQL TLS connection, rejection of an untrusted certificate and Admin MFA enforcement in RLS. The Blueprint was checked for one free service, no paid resources and secret placeholders. No live account was provisioned, no client data was uploaded and no external service was deployed during these tests.
+For this update, 57 PostgreSQL/HTTP checks passed, including hosted password-only Admin login (simulated provider with real HTTP/database sessions), expiry and CSRF enforcement, database identity isolation, employee password reset, customer OTP and financial controls. The optional TLS handshake test was skipped because this test server did not enable TLS; SSL configuration checks passed. Prior migrations remain unchanged and migration 008 updates the Admin login policy. Live hosted password-only login still requires verification after deploying this commit and changing the Supabase AAL1 session setting.
 
 ## Official references
 

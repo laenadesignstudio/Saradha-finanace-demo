@@ -90,15 +90,14 @@ export class AuthService {
   async makeSession(response, user, providerTokens = null) {
     const token = randomToken();
     const csrf = randomToken();
-    const mfa = this.config.authMode === 'local' || user.role !== 'admin';
     await this.pool.query(`INSERT INTO saradha_private.sessions(token_hash,user_id,csrf_token,session_version,provider_tokens,mfa_verified,expires_at,absolute_expires_at)
       VALUES($1,$2,$3,$4,$5,$6,now()+interval '30 minutes',now()+interval '8 hours')`,
-    [sha256(token), user.id, csrf, user.session_version, providerTokens ? this.seal(providerTokens) : null, mfa]);
+    [sha256(token), user.id, csrf, user.session_version, providerTokens ? this.seal(providerTokens) : null, true]);
     this.cookie(response, cookieName(user.role), token);
-    return { user: safeUser(user), csrf, mfaRequired: !mfa };
+    return { user: safeUser(user), csrf, mfaRequired: false };
   }
 
-  async session(request, space, allowMfa = false, allowPasswordChange = false) {
+  async session(request, space, allowRestrictedSession = false, allowPasswordChange = false) {
     requireCondition(validSpace(space), 422, 'Choose a valid portal.');
     const token = parseCookies(request.headers.cookie || '')[cookieName(space)];
     requireCondition(token && /^[a-f0-9]{64}$/.test(token), 401, 'Sign in to continue.');
@@ -123,15 +122,12 @@ export class AuthService {
       });
       const { data, error } = await this.provider().auth.getUser(tokens.access_token);
       requireCondition(!error && data.user?.id === result.auth_user_id, 401, 'Your account session is unavailable.');
-      const claims = JSON.parse(Buffer.from(tokens.access_token.split('.')[1], 'base64url').toString());
-      result.mfa_verified = result.role !== 'admin' || claims.aal === 'aal2';
       result.providerSession = tokens;
     }
     requireCondition(!result.must_change_password || (result.temporary_password_expires_at && new Date(result.temporary_password_expires_at)>new Date()),401,'Temporary password expired. Ask Admin to reset it again.');
-    if (!allowMfa && !allowPasswordChange) requireCondition(!result.must_change_password,423,'Change your temporary password before opening the employee portal.');
-    if (!allowMfa) requireCondition(result.mfa_verified, 428, 'Complete administrator two-factor verification.');
+    if (!allowRestrictedSession && !allowPasswordChange) requireCondition(!result.must_change_password,423,'Change your temporary password before opening the employee portal.');
     await this.pool.query("UPDATE saradha_private.sessions SET expires_at=LEAST(absolute_expires_at,now()+interval '30 minutes') WHERE token_hash=$1", [tokenHash]);
-    return { user: safeUser(result), csrf: result.csrf_token, tokenHash, providerSession: result.providerSession, mfaRequired: !result.mfa_verified };
+    return { user: safeUser(result), csrf: result.csrf_token, tokenHash, providerSession: result.providerSession, mfaRequired: false };
   }
 
   checkCsrf(request, session) {
@@ -467,37 +463,5 @@ export class AuthService {
       await audit(client,actor,'password.changed','Own password changed');
       return {signedOut:true};
     },true);
-  }
-
-  async mfaClient(session) {
-    requireCondition(this.config.authMode === 'supabase' && session.user.role === 'admin', 403, 'Two-factor setup is available for the hosted administrator account.');
-    const provider = this.provider();
-    const result = await provider.auth.setSession({ access_token: session.providerSession.access_token, refresh_token: session.providerSession.refresh_token });
-    requireCondition(!result.error, 401, 'Sign in again to configure two-factor verification.');
-    return provider;
-  }
-
-  async mfaStatus(session) {
-    const provider = await this.mfaClient(session);
-    const { data, error } = await provider.auth.mfa.listFactors();
-    requireCondition(!error, 503, 'Two-factor information is unavailable.');
-    return { factors: (data.totp || []).filter(factor => factor.status === 'verified').map(factor => ({ id: factor.id, name: factor.friendly_name || 'Authenticator' })) };
-  }
-
-  async mfaEnroll(session) {
-    const provider = await this.mfaClient(session);
-    const { data, error } = await provider.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Saradha Finance admin' });
-    requireCondition(!error, 503, 'Authenticator setup could not be started.');
-    return { id: data.id, secret: data.totp.secret, qrCode: data.totp.qr_code };
-  }
-
-  async mfaVerify(session, input) {
-    const provider = await this.mfaClient(session);
-    const { data, error } = await provider.auth.mfa.challengeAndVerify({ factorId: text(input.factor_id, 'authenticator'), code: text(input.code, 'authenticator code', 6) });
-    requireCondition(!error && data.access_token, 401, 'The authenticator code is incorrect.');
-    const tokens = { ...data, expires_at: data.expires_at || Math.floor(Date.now() / 1000) + data.expires_in };
-    await this.pool.query('UPDATE saradha_private.sessions SET provider_tokens=$1,mfa_verified=true WHERE token_hash=$2', [this.seal(tokens), session.tokenHash]);
-    await audit(this.pool, session.user, 'account.mfa_verified', 'Administrator authenticator verified');
-    return { verified: true };
   }
 }

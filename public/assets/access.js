@@ -224,9 +224,8 @@
       button.disabled = true;
       try {
         const data = new FormData(form);
-        const result = await service.signIn(role, data.get('username'), data.get('password'));
-        if (result === 'mfa') window.location.replace('/security.html');
-        else openPortal(form);
+        await service.signIn(role, data.get('username'), data.get('password'));
+        openPortal(form);
       } catch (error) { setError(error.message); }
       finally { button.disabled = false; }
     });

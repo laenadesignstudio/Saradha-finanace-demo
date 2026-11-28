@@ -50,17 +50,6 @@ export function createApp(pool, config) {
     auth.checkCsrf(request, session);
     response.json({ ok: true, data: await auth.logout(request, response, session) });
   });
-  app.get('/api/auth/mfa', async (request, response) => {
-    const session = await auth.session(request, 'admin', true);
-    response.json({ ok: true, data: await auth.mfaStatus(session) });
-  });
-  app.post('/api/auth/mfa/:action', async (request, response) => {
-    const session = await auth.session(request, 'admin', true);
-    auth.checkCsrf(request, session);
-    requireCondition(['enroll', 'verify'].includes(request.params.action), 404, 'Unknown verification action.');
-    const data = request.params.action === 'enroll' ? await auth.mfaEnroll(session) : await auth.mfaVerify(session, request.body);
-    response.json({ ok: true, data });
-  });
   app.get('/api/:space/:resource', async (request, response) => {
     const { space, resource } = request.params;
     const session = await auth.session(request, space);

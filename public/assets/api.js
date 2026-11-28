@@ -36,7 +36,6 @@ async function request(space, resource, method = 'GET', body = {}, params = {}) 
       window.location.replace(signInPath(space));
     }
     if (error.status === 423) window.location.replace(portalPath(space, 'password'));
-    if (error.status === 428) window.location.replace('/security.html');
     throw error;
   }
 }
@@ -72,7 +71,7 @@ window.SaradhaAPI = Object.freeze({
   signedInAccount(space) { return currentSession?.user.role === space ? currentSession.user : null; },
   async signIn(space, username, password) {
     currentSession = await send('/api/auth/login', 'POST', { space, username, password });
-    return currentSession.mfaRequired ? 'mfa' : 'ok';
+    return 'ok';
   },
   async signOut(space) {
     try { await send('/api/auth/logout', 'POST', { space }, currentSession?.csrf); }
@@ -85,8 +84,5 @@ window.SaradhaAPI = Object.freeze({
     return 'ok';
   },
   cancelCustomerOtp() {},
-  async mfaStatus() { return send('/api/auth/mfa'); },
-  async mfaEnroll() { return send('/api/auth/mfa/enroll', 'POST', {}, currentSession?.csrf); },
-  async mfaVerify(factorId, code) { return send('/api/auth/mfa/verify', 'POST', { factor_id: factorId, code }, currentSession?.csrf); },
   setup(input) { return send('/api/auth/setup', 'POST', input); },
 });

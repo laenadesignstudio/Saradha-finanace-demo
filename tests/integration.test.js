@@ -257,7 +257,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
     await t.test('Financial audit trail records creation, corrections and account changes', async () => {
       const actions = success(await admin.get('/api/admin/activity')).map(entry => entry.action);
       for (const expected of ['loan.created', 'payment.recorded', 'payment.voided', 'loan.closed', 'settings.updated', 'account.updated']) assert(actions.includes(expected));
-      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 7);
+      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 8);
     });
     await t.test('Production configuration requires hosted authentication and HTTPS', () => {
       assert.throws(() => loadConfig({ ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: 'production', AUTH_MODE: 'local', APP_ORIGIN: 'https://example.invalid', TOKEN_ENCRYPTION_KEY: randomBytes(32).toString('hex') }));
@@ -468,7 +468,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
         assert.equal((await upgrade.query('SELECT principal_paise FROM loans WHERE id=$1', [loans[0].id])).rows[0].principal_paise, 5000000);
         assert.equal((await upgrade.query('SELECT password_hash FROM saradha_private.credentials WHERE user_id=$1', [owner.id])).rows[0].password_hash, 'synthetic-unchanged-hash');
         assert.equal((await upgrade.query('SELECT deleted_at FROM customers WHERE id=$1', [customer.id])).rows[0].deleted_at, null);
-        assert.equal((await upgrade.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 7);
+        assert.equal((await upgrade.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 8);
       } finally { await upgrade.end(); await controlPool.query(`DROP DATABASE "${name}"`); }
     });
     await t.test('Each new loan can use its own term without changing defaults or existing schedules', async () => {
@@ -978,7 +978,48 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
         await assert.rejects(()=>untrusted.query('SELECT 1'));
       }finally{await trusted.end();await untrusted.end();}
     });
-    await t.test('Hosted database RLS requires Admin aal2 and preserves customer and employee restrictions',async()=>{
+    await t.test('Hosted Admin password login opens business APIs without an authenticator and still enforces sessions and CSRF',async()=>{
+      const profile=(await pool.query("SELECT * FROM profiles WHERE username='owner'")).rows[0];
+      const originalProvider=AuthService.prototype.provider;
+      const cfg={...config,production:true,authMode:'supabase',origin:'https://admin-password-fixture.onrender.com'};
+      const claims=Buffer.from(JSON.stringify({sub:profile.auth_user_id,aal:'aal1'})).toString('base64url');
+      const accessToken=`fixture.${claims}.signature`;
+      AuthService.prototype.provider=function(){return {auth:{
+        signInWithPassword:async input=>input.email===profile.login_email && input.password===password
+          ? {data:{user:{id:profile.auth_user_id},session:{access_token:accessToken,refresh_token:'fixture-refresh',expires_at:Math.floor(Date.now()/1000)+3600}},error:null}
+          : {data:{},error:{code:'invalid_credentials'}},
+        getUser:async token=>({data:{user:{id:token===accessToken?profile.auth_user_id:'wrong-user'}},error:null})
+      }};};
+      // Local fixture profiles normally have no hosted email.
+      await pool.query('UPDATE profiles SET login_email=$1 WHERE id=$2',['owner@example.test',profile.id]);profile.login_email='owner@example.test';
+      const hostServer=createApp(pool,cfg).listen(0,'127.0.0.1');await new Promise(r=>hostServer.once('listening',r));
+      const browser=new BrowserSession(`http://127.0.0.1:${hostServer.address().port}`);
+      // The server sees HTTPS at the proxy; this test sends its configured Origin.
+      browser.call=async(method,path,body,csrf=true)=>{
+        const response=await fetch(browser.origin+path,{method,headers:{Origin:cfg.origin,'Content-Type':'application/json',Cookie:[...browser.cookies].map(([n,v])=>`${n}=${v}`).join('; '),...(csrf?{'X-CSRF-Token':browser.csrf}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
+        for(const c of response.headers.getSetCookie()){const [n,v]=c.split(';')[0].split('=');if(v)browser.cookies.set(n,v);else browser.cookies.delete(n);}
+        const json=await response.json();if(json.data?.csrf)browser.csrf=json.data.csrf;return {status:response.status,...json,headers:response.headers};
+      };
+      try{
+        assert.equal((await browser.get('/api/admin/bootstrap')).status,401);
+        assert.equal((await browser.post('/api/auth/login',{space:'admin',username:'owner',password:'wrong-password'})).status,401);
+        const login=success(await browser.post('/api/auth/login',{space:'admin',username:'owner',password}));assert.equal(login.mfaRequired,false);
+        assert.equal(success(await browser.get('/api/auth/session?space=admin')).mfaRequired,false);
+        success(await browser.get('/api/admin/bootstrap'));
+        const tokenHash=createHash('sha256').update(browser.cookies.get('sf_session_admin')).digest('hex');
+        await pool.query('UPDATE saradha_private.sessions SET mfa_verified=false WHERE token_hash=$1',[tokenHash]);
+        success(await browser.get('/api/admin/bootstrap'));
+        assert.equal((await browser.get('/api/employee/bootstrap')).status,401);
+        assert.equal((await browser.post('/api/admin/customer',{name:'Rejected',phone:'9000000999'},false)).status,419);
+        await pool.query("UPDATE saradha_private.sessions SET expires_at=now()-interval '1 second' WHERE token_hash=$1",[tokenHash]);
+        assert.equal((await browser.get('/api/admin/bootstrap')).status,401);
+      }finally{
+        AuthService.prototype.provider=originalProvider;
+        await pool.query('UPDATE profiles SET login_email=$1 WHERE id=$2',[null,profile.id]);
+        await new Promise(r=>hostServer.close(r));
+      }
+    });
+    await t.test('Hosted database RLS allows password-only Admin sessions and preserves identity restrictions',async()=>{
       const adminProfile=(await pool.query("SELECT * FROM profiles WHERE username='owner'")).rows[0];
       const db=await pool.connect();
       try {
@@ -987,7 +1028,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
           await db.query("SELECT set_config('request.jwt.claim.sub','',true)");
           await db.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:adminProfile.auth_user_id,aal})]);
           const count=(await db.query('SELECT count(*) n FROM customers')).rows[0].n;
-          if(aal==='aal1')assert.equal(count,0);else assert(count>0);
+          assert(count>0);
         }
         await db.query("SELECT set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:'00000000-0000-0000-0000-000000000000',aal:'aal2'})]);
         assert.equal((await db.query('SELECT count(*) n FROM customers')).rows[0].n,0);

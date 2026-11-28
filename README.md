@@ -2,7 +2,7 @@
 
 Start with [START_HERE.md](START_HERE.md). This is a separate online test project; keep your existing local installation. The included render.yaml selects one Free Docker web service and external Supabase settings. It does not create an online deployment without your account setup.
 
-This hosting copy accepts Render's generated 32-byte base64 secrets as well as the original hexadecimal format, derives the public HTTPS origin, limits database connections, supports a PEM CA environment value, preserves verified TLS even when copied connection URLs contain SSL switches, and adds Admin MFA checks to direct database RLS reads. 57 PostgreSQL/HTTP checks passed locally, including a real TLS handshake; the live providers/deployment remain unverified.
+This hosting copy accepts Render's generated 32-byte base64 secrets as well as the original hexadecimal format, derives the public HTTPS origin, limits database connections, supports a PEM CA environment value, preserves verified TLS even when copied connection URLs contain SSL switches, and preserves identity-based database RLS access checks. For the password-only update, 57 PostgreSQL/HTTP checks passed and the optional TLS handshake test was skipped because this test server did not enable TLS. Live hosted login still needs verification after deployment.
 
 The detailed existing feature documentation below also covers local Docker workflows. On Render, use START_HERE.md for deployment, authentication and backup limitations. The Desktop Compose backup service and localhost Twilio setup do not run on Render.
 
@@ -10,7 +10,7 @@ The detailed existing feature documentation below also covers local Docker workf
 
 # Saradha Finance
 
-Node.js, PostgreSQL and the approved Tamil/English Admin, Employee and Customer interface. The application saves records in PostgreSQL. Local development uses server-managed sessions, staff passwords and on-screen development customer OTPs. Hosted authentication uses Supabase Auth, an SMS provider and administrator authenticator verification.
+Node.js, PostgreSQL and the approved Tamil/English Admin, Employee and Customer interface. The application saves records in PostgreSQL. Local development uses server-managed sessions, staff passwords and on-screen development customer OTPs. Hosted authentication uses Supabase Auth, an SMS provider and administrator password login.
 
 ## Start on your Mac
 
@@ -52,7 +52,7 @@ Use a separate Supabase project for testing the hosted connection before switchi
 3. Run `npm run db:migrate` against that empty project. The application uses one migration runner and its checksum ledger in `saradha_private.migrations` for both local and hosted databases. Keep applied SQL files unchanged and add a new migration file for later changes. Use this runner consistently instead of separately applying the same files through another migration tool.
 4. Enable Supabase email/password authentication for staff and phone authentication for customers. Configure the SMS provider and test delivery to your own test phone. Customer creation is controlled through Admin. Customer sign-in requests use `shouldCreateUser: false`.
 5. Deploy the Node application using its Dockerfile or `npm ci` followed by `npm start`. Configure `NODE_ENV=production`, `AUTH_MODE=supabase`, an HTTPS `APP_ORIGIN`, `HOST=0.0.0.0`, `DATABASE_URL`, `TOKEN_ENCRYPTION_KEY`, `SETUP_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`. Supply secrets through the host's private settings. Use a host providing HTTPS and HTTP-to-HTTPS redirection.
-6. Create the hosted administrator using an email and password, then scan the authenticator QR code and verify its six-digit code. Hosted Admin requests require the verified Supabase `aal2` session.
+6. Create the hosted administrator using an email and password. Administrator login uses the password without an authenticator. Turn off the Supabase “Limit duration of AAL1 sessions” setting for password-only sessions.
 7. Create employee accounts with their staff email addresses. They can sign in using their chosen username, mapped on the server to their Supabase email. Create customers through the Customers section; their linked OTP accounts are created automatically.
 8. Test all three roles, SMS delivery, receipt printing, backup recovery and an update deployment before entering business records.
 
@@ -98,7 +98,7 @@ Use sample data in development. Review changes in version control, run the relev
 - Customer identity and staff roles come from server-controlled profiles. Users cannot set their own role through sign-in metadata.
 - HTTP-only, same-site session cookies, server-stored session-token hashes, CSRF tokens and origin checks for mutations.
 - Staff passwords hashed with scrypt in local mode. Hosted passwords are handled by Supabase Auth.
-- Administrator authenticator verification is enforced in Supabase mode. Local password/OTP development mode is refused in production.
+- Administrator login uses the password in Supabase mode. Local password/OTP development mode is refused in production.
 - Hosted provider session tokens encrypted with AES-256-GCM on the server. Database and service-role credentials are kept server-side.
 - Customer OTP expiry, attempt and resend limits, challenge consumption and invalidation after phone changes.
 - Disabled accounts and changed staff passwords invalidate existing application sessions.
@@ -115,7 +115,7 @@ The supplied automated integration test uses real PostgreSQL and HTTP requests. 
 
 Run with `TEST_DATABASE_URL` pointing to a dedicated database whose name ends in `_test`, using a test role permitted to create temporary databases. `npm test` creates isolated databases for the run and removes them afterwards.
 
-The Docker Compose path must be verified with Docker Desktop on your Mac. The Supabase Auth adapter, real SMS delivery, hosted administrator MFA and the production deployment require testing with your own configured Supabase project and provider. No hosting account or live SMS service is configured by this package.
+The Docker Compose path must be verified with Docker Desktop on your Mac. The Supabase Auth adapter, real SMS delivery, hosted administrator login and the production deployment require testing with your own configured Supabase project and provider. No hosting account or live SMS service is configured by this package.
 
 Official references
 
@@ -182,7 +182,7 @@ Existing customer mobile numbers are read-only in the ordinary edit form. Admin 
 
 The verification lasts five minutes with at most five attempts and is bound to the requesting Admin session and unchanged customer account. The original number and login remain unchanged until verification succeeds. Success retains the customer/profile IDs and loan ownership, replaces the Auth identity and revokes existing customer sessions/challenges. Disabled accounts stay disabled. Local development displays a test OTP; production requires the configured SMS service. Hosted verification requires the exact newly created unconfirmed Auth identity. Old and abandoned temporary provider identities are deleted through a retry queue; identities currently mapped to profiles are protected from that queue. Admin Trash shows outstanding provider cleanup, and Run customer cleanup retries it. Startup/hourly cleanup also expires abandoned requests; the maintenance CLI exits unsuccessfully when identity cleanup remains pending.
 
-All 52 PostgreSQL/HTTP checks pass, including server-side role restrictions, unpaid and inconsistent deletion guards, balanced EMI corrections, legacy hidden-debt retention, session-bound phone verification, expired/wrong codes, and simulated hosted identity replacement and cleanup retries. Live Supabase SMS, MFA, recovery and Docker Desktop startup still need testing on the actual deployment. No hosted service is configured by this archive.
+All 52 PostgreSQL/HTTP checks pass, including server-side role restrictions, unpaid and inconsistent deletion guards, balanced EMI corrections, legacy hidden-debt retention, session-bound phone verification, expired/wrong codes, and simulated hosted identity replacement and cleanup retries. Live Supabase SMS, recovery and Docker Desktop startup still need testing on the actual deployment. No hosted service is configured by this archive.
 
 
 ## Employee forgotten-password recovery
