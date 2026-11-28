@@ -1,0 +1,21 @@
+{
+  "name": "saradha-finance",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "dev": "node --watch --env-file-if-exists=.env server/index.js",
+    "configure": "node scripts/configure-local.js",
+    "db:migrate": "node --env-file-if-exists=.env scripts/migrate.js",
+    "test": "node --env-file-if-exists=.env --test tests/integration.test.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.0.0",
+    "cookie": "^1.0.0",
+    "express": "^5.0.0",
+    "helmet": "^8.0.0",
+    "pg": "^8.0.0"
+  }
+}

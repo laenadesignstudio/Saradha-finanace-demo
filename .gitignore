@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+!.env.example
+backups/
+*.log
+.local-credentials.txt
+certificates/*.pem
+private/
+compose.override.yaml
+compose.override.yml
+.saradha-sms-*
+!.env.render.example

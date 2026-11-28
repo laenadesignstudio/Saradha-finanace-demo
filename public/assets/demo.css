@@ -1,0 +1,65 @@
+.demo-landing { background: #f3f6f5; }
+.demo-landing .landing { max-width: 1180px; padding-top: 30px; }
+.demo-brand { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.demo-tag { color: #145d48; background: #e0efe7; }
+.demo-landing .landing-intro { max-width: 800px; margin: 66px 0 32px; }
+.demo-landing .landing-intro h1 { font-size: clamp(36px, 6vw, 58px); margin: 0 0 13px; }
+.demo-landing .landing-intro p { max-width: 580px; }
+.demo-landing .portal-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 224px;
+  padding: 23px 25px;
+  border-top: 4px solid #087f6b;
+}
+.demo-landing .demo-employee { border-top-color: #376581; }
+.demo-landing .demo-customer { border-top-color: #926334; }
+.demo-role-label { font-size: 11px; font-weight: 600; color: #526879; }
+.demo-landing .portal-card h2 { font-size: 25px; margin: 17px 0 9px; }
+.demo-landing .portal-card p { min-height: 0; font-size: 13px; }
+.demo-landing .portal-card b { margin-top: auto; padding-top: 25px; font-size: 13px; }
+.demo-landing .portal-card b span { margin-left: 3px; }
+.demo-walkthrough {
+  background: #e6efeb;
+  border: 1px solid #d8e6df;
+  border-radius: 14px;
+  padding: 22px 25px;
+  margin-top: 23px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 25px;
+}
+.demo-walkthrough p { margin-top: 7px; max-width: 660px; color: #385649; }
+.demo-walkthrough .button { flex-shrink: 0; }
+.demo-landing .demo-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 20px; }
+.demo-switch { display: block; margin: 0; }
+.demo-switch select { width: auto; min-width: 112px; min-height: 35px; padding: 6px 9px; font-size: 12px; }
+.demo-portal .topbar-user { gap: 12px; }
+.demo-portal .topbar-user > span { white-space: nowrap; }
+.demo-portal .topbar > div:first-of-type { min-width: 0; }
+.demo-portal .topbar b { overflow-wrap: anywhere; }
+.demo-document .receipt { margin-top: 24px; }
+.demo-document .receipt-brand .pill { margin-bottom: 13px; }
+.demo-document .receipt-brand img { max-width: 56px; }
+.demo-document .receipt-controls { display: flex; gap: 10px; justify-content: flex-end; margin-bottom: 23px; }
+.demo-document .document-summary { margin-bottom: 20px; }
+.demo-document .document-total { font-size: 22px; font-weight: 700; margin: 16px 0; color: #087f6b; }
+
+@media (max-width: 760px) {
+  .demo-landing .landing { padding: 24px 19px; }
+  .demo-landing .landing-intro { margin: 42px 0 24px; }
+  .demo-landing .portal-card { min-height: 172px; padding: 18px 21px; }
+  .demo-landing .portal-card h2 { margin-top: 9px; }
+  .demo-landing .portal-card b { padding-top: 16px; }
+  .demo-walkthrough { align-items: flex-start; flex-direction: column; gap: 14px; padding: 20px; }
+  .demo-portal .topbar { gap: 10px; }
+  .demo-switch select { min-width: 105px; font-size: 11px; }
+  .demo-portal .demo-home-link { display: none; }
+  .demo-document .receipt { margin-top: 12px; }
+}
+
+@media print {
+  .demo-document .receipt { margin: 0; }
+  .demo-document .receipt-controls { display: none; }
+}

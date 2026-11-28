@@ -1,0 +1,56 @@
+name: saradha-finance
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: saradha_finance
+      POSTGRES_USER: saradha_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run the startup script first}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saradha_app -d saradha_finance"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  app:
+    build: .
+    environment:
+      NODE_ENV: development
+      AUTH_MODE: local
+      APP_ORIGIN: http://localhost:8080
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATABASE_URL: postgresql://saradha_app:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@database:5432/saradha_finance
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?Set TOKEN_ENCRYPTION_KEY}
+      SETUP_KEY: ${SETUP_KEY:?Set SETUP_KEY}
+      DB_SSL: "false"
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  backups:
+    image: postgres:17
+    environment:
+      PGHOST: database
+      PGPORT: 5432
+      PGDATABASE: saradha_finance
+      PGUSER: saradha_app
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup-loop.sh:/scripts/backup-loop.sh:ro
+    entrypoint: ["/bin/sh", "/scripts/backup-loop.sh"]
+    depends_on:
+      app:
+        condition: service_healthy
+volumes:
+  postgres_data:

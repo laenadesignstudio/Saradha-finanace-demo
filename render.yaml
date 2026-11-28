@@ -1,0 +1,39 @@
+# Free online test environment. Supabase is external; no Render database or disk is created.
+services:
+  - type: web
+    name: saradha-finance-demo
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: AUTH_MODE
+        value: supabase
+      # Direct Twilio trial is disabled. Hosted OTP is handled by Supabase Auth.
+      - key: SMS_PROVIDER
+        value: local
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "true"
+      - key: DB_SSL
+        value: "true"
+      - key: DB_POOL_MAX
+        value: "3"
+      - key: TOKEN_ENCRYPTION_KEY
+        generateValue: true
+      - key: SETUP_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
