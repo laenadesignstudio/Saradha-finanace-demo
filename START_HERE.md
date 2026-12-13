@@ -1,3 +1,5 @@
+> **Current customer access (13 December 2026):** Customer OTP login has been replaced with Admin-created SF2027 login IDs and passwords. Follow [CUSTOMER_LOGIN_UPDATE.md](CUSTOMER_LOGIN_UPDATE.md) for migration, account creation and password reset. Earlier SMS setup instructions below describe the previous version.
+
 # Administrator password-only update
 
 The administrator signs in with username/email and password. Customer SMS OTP and employee password login are unchanged. Existing records and passwords are preserved.

@@ -77,7 +77,7 @@ export async function collections(client, actor) {
 
 export async function accounts(client, actor) {
   requireRole(actor, 'admin');
-  return (await client.query(`SELECT p.id,p.username,p.display_name,p.role,p.customer_id,p.active,p.must_change_password,p.temporary_password_expires_at,p.created_at FROM profiles p LEFT JOIN customers c ON c.id=p.customer_id WHERE p.deleted_at IS NULL AND (p.customer_id IS NULL OR c.deleted_at IS NULL) ORDER BY p.id`)).rows;
+  return (await client.query(`SELECT p.id,p.username,p.display_name,p.role,p.customer_id,p.active,p.must_change_password,p.customer_password_ready,p.temporary_password_expires_at,p.created_at FROM profiles p LEFT JOIN customers c ON c.id=p.customer_id WHERE p.deleted_at IS NULL AND (p.customer_id IS NULL OR c.deleted_at IS NULL) ORDER BY p.id`)).rows;
 }
 
 export async function bootstrap(client, actor, includeDeleted = false) {
@@ -102,6 +102,8 @@ export async function saveCustomer(pool, actor, input, ensureLogin = null) {
   return transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`customer-login:${phone}`]);
     const previous = id ? await visibleCustomer(client, actor, id, true) : null;
+    const duplicate = await client.query('SELECT id FROM customers WHERE phone=$1 AND ($2::bigint IS NULL OR id<>$2) AND phone_released_at IS NULL', [phone,id]);
+    requireCondition(!duplicate.rowCount,409,'This mobile number already belongs to a customer record.');
     const employee = actor.role === 'employee' ? actor.id : input.assigned_employee_id ? integer(input.assigned_employee_id, 'employee') : null;
     if (employee) requireCondition((await client.query("SELECT id FROM profiles WHERE id=$1 AND role='employee' AND active AND deleted_at IS NULL", [employee])).rowCount, 422, 'Select an active employee.');
     if (previous && previous.phone !== phone) {

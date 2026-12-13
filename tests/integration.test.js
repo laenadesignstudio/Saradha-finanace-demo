@@ -66,6 +66,10 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
   const stranger = new BrowserSession(config.origin);
   const password = 'Local-test-password-2026!';
   let defaults, employeeId, otherEmployeeId, customerId, otherCustomerId, loanId, paymentId, closureId, firstInstallment;
+  const ensureCustomerLogin = async id => {
+    const found=(await pool.query('SELECT id FROM profiles WHERE customer_id=$1',[id])).rows[0];
+    if(!found) success(await admin.post('/api/admin/account',{role:'user',customer_id:id,password,confirm_password:password}));
+  };
   try {
     await t.test('Unauthenticated requests and cross-origin writes are refused', async () => {
       assert.equal((await stranger.get('/api/admin/bootstrap')).status, 401);
@@ -93,17 +97,18 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       assert.equal((await admin.post('/api/admin/customer', { name: 'Rejected', phone: '9000000000' }, false)).status, 419);
       assert.equal((await pool.query('SELECT count(*) n FROM customers')).rows[0].n, 0);
     });
-    await t.test('Admin creates employees, assigned customers and passwordless customer access', async () => {
+    await t.test('Admin creates employees, customers and explicit password accounts', async () => {
       defaults = success(await admin.get('/api/admin/bootstrap')).settings;
       employeeId = success(await admin.post('/api/admin/account', { role: 'employee', username: 'collector.a', display_name: 'Collector A', password })).id;
       otherEmployeeId = success(await admin.post('/api/admin/account', { role: 'employee', username: 'collector.b', display_name: 'Collector B', password })).id;
       customerId = success(await admin.post('/api/admin/customer', { name: 'மீரா செல்வன்', phone: '9000000001', address: 'Test address', assigned_employee_id: employeeId })).id;
       otherCustomerId = success(await admin.post('/api/admin/customer', { name: 'Other customer', phone: '9000000002', assigned_employee_id: otherEmployeeId })).id;
+      await ensureCustomerLogin(customerId); await ensureCustomerLogin(otherCustomerId);
       const account = (await pool.query('SELECT * FROM profiles WHERE customer_id=$1', [customerId])).rows[0];
       assert.equal(account.role, 'user');
       assert.equal(account.active, true);
-      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.credentials WHERE user_id=$1', [account.id])).rows[0].n, 0);
-      assert.equal((await admin.post('/api/admin/account', { role: 'user', username: 'duplicate.customer', display_name: 'Duplicate', customer_id: customerId })).status, 409);
+      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.credentials WHERE user_id=$1', [account.id])).rows[0].n, 1);
+      assert.equal((await admin.post('/api/admin/account', { role: 'user', username: 'duplicate.customer', display_name: 'Duplicate', customer_id: customerId, password, confirm_password:password })).status, 409);
       success(await employee.post('/api/auth/login', { space: 'employee', username: 'collector.a', password }));
       success(await otherEmployee.post('/api/auth/login', { space: 'employee', username: 'collector.b', password }));
       assert.equal(success(await employee.get('/api/employee/bootstrap')).customers.length, 1);
@@ -139,23 +144,13 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       assert.equal(payment.amount_paise, 500000);
       assert.equal((await pool.query('SELECT count(*) n FROM payments WHERE loan_id=$1', [loanId])).rows[0].n, 1);
     });
-    await t.test('Customer OTP is session-bound, single-use and has five-attempt protection', async () => {
-      const challenge = success(await customer.post('/api/auth/otp/request', { mobile: '9000000001' }));
-      assert.match(challenge.code, /^\d{6}$/);
-      assert.equal((await stranger.post('/api/auth/otp/verify', { code: challenge.code })).status, 401);
-      success(await customer.post('/api/auth/otp/verify', { code: challenge.code }));
-      assert.equal((await customer.post('/api/auth/otp/verify', { code: challenge.code })).status, 401);
-      const source = (await pool.query('SELECT code_hash FROM saradha_private.otp_challenges ORDER BY created_at DESC LIMIT 1')).rows[0];
-      assert(!source.code_hash.includes(challenge.code));
+    await t.test('Customer login ID and password opens only own records', async () => {
+      success(await customer.post('/api/auth/login',{space:'user',username:`SF2027${customerId}`,password}));
       const customerState = success(await customer.get('/api/user/bootstrap'));
-      assert.equal(customerState.loans.length, 1);
-      assert.equal(customerState.loans[0].outstanding_paise, 4500000);
-      assert.equal(customerState.payments[0].id, paymentId);
-      const receipt = success(await customer.get(`/api/user/receipt?id=${paymentId}`));
-      assert.equal(receipt.amount_paise, 500000);
-      assert.deepEqual(receipt.installment_nos, [1]);
-      assert.equal((await customer.post('/api/user/payment', { loan_id: loanId, installment_id: firstInstallment.id, mode: 'Cash' })).status, 403);
-      assert.equal((await customer.get('/api/user/accounts')).status, 403);
+      assert.equal(customerState.loans.length,1);
+      assert.equal(customerState.loans[0].outstanding_paise,4500000);
+      assert.equal(customerState.payments[0].id,paymentId);
+      assert.equal(success(await customer.get(`/api/user/receipt?id=${paymentId}`)).amount_paise,500000);
     });
     await t.test('Database RLS also limits authenticated direct reads and blocks direct writes', async () => {
       const profile = (await pool.query("SELECT * FROM profiles WHERE customer_id=$1", [customerId])).rows[0];
@@ -208,15 +203,11 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       success(await admin.post('/api/admin/account-update', { id: otherEmployeeId, active: 1 }));
       assert.equal((await otherEmployee.get('/api/employee/bootstrap')).status, 401);
     });
-    await t.test('Phone changes invalidate customer sessions and outstanding OTP challenges', async () => {
-      const proof = success(await admin.post('/api/admin/mobile-change-request', {id:customerId,phone:'9000000003',reason:'Customer confirmed replacement number',identity_confirmed:'1'}));
+    await t.test('Admin mobile change invalidates customer sessions but preserves login',async()=>{
+      const proof=success(await admin.post('/api/admin/mobile-change-request',{id:customerId,phone:'9000000003',reason:'Identity checked by Admin',identity_confirmed:'1'}));
       success(await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code}));
-      assert.equal((await customer.get('/api/user/bootstrap')).status, 401);
-      const challenge = success(await customer.post('/api/auth/otp/request', { mobile: '9000000003' }));
-      const wrong = challenge.code === '000000' ? '111111' : '000000';
-      for (let index = 0; index < 5; index++) assert.equal((await customer.post('/api/auth/otp/verify', { code: wrong })).status, 401);
-      assert.equal((await customer.post('/api/auth/otp/verify', { code: challenge.code })).status, 401);
-      assert.equal((await customer.post('/api/auth/otp/request', { mobile: '9000000003' })).status, 429);
+      assert.equal((await customer.get('/api/user/bootstrap')).status,401);
+      success(await customer.post('/api/auth/login',{space:'user',username:`SF2027${customerId}`,password}));
     });
     await t.test('Financial export excludes authentication secrets and includes void history', async () => {
       const backup = success(await admin.get('/api/admin/backup'));
@@ -257,74 +248,23 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
     await t.test('Financial audit trail records creation, corrections and account changes', async () => {
       const actions = success(await admin.get('/api/admin/activity')).map(entry => entry.action);
       for (const expected of ['loan.created', 'payment.recorded', 'payment.voided', 'loan.closed', 'settings.updated', 'account.updated']) assert(actions.includes(expected));
-      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 8);
+      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 9);
     });
     await t.test('Production configuration requires hosted authentication and HTTPS', () => {
       assert.throws(() => loadConfig({ ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: 'production', AUTH_MODE: 'local', APP_ORIGIN: 'https://example.invalid', TOKEN_ENCRYPTION_KEY: randomBytes(32).toString('hex') }));
     });
-    await t.test('Employee customer creation immediately enables OTP login scoped to that customer', async () => {
-      const saved = success(await employee.post('/api/employee/customer', { name: 'Automatic login', phone: '9000000011' }));
-      const profile = (await pool.query('SELECT * FROM profiles WHERE customer_id=$1', [saved.id])).rows[0];
-      assert.equal(profile.role, 'user');
-      assert.equal(profile.active, true);
-      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.credentials WHERE user_id=$1', [profile.id])).rows[0].n, 0);
-      const browser = new BrowserSession(config.origin);
-      const otp = success(await browser.post('/api/auth/otp/request', { mobile: '9000000011' }));
-      assert.match(otp.code, /^\d{6}$/);
-      success(await browser.post('/api/auth/otp/verify', { code: otp.code }));
-      const records = success(await browser.get('/api/user/bootstrap')).customers;
-      assert.deepEqual(records.map(row => row.id), [saved.id]);
-      assert.equal(records[0].assigned_employee_id, employeeId);
-      assert.equal((await browser.post('/api/user/customer', { name: 'Forbidden', phone: '9000000099' })).status, 403);
-      success(await admin.post('/api/admin/account-update', { id: profile.id, active: 0 }));
-      success(await employee.post('/api/employee/customer', { id: saved.id, name: 'Renamed', phone: '9000000011' }));
-      const profiles = (await pool.query('SELECT * FROM profiles WHERE customer_id=$1', [saved.id])).rows;
-      assert.equal(profiles.length, 1);
-      assert.equal(profiles[0].id, profile.id);
-      assert.equal(profiles[0].active, false);
-      assert.equal((await browser.get('/api/user/bootstrap')).status, 401);
-    });
     await t.test('Concurrent customers with the same mobile cannot create ambiguous logins', async () => {
       const results = await Promise.all(['A', 'B'].map(name => admin.post('/api/admin/customer', { name, phone: '9000000012' })));
       assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
-      const rows = (await pool.query("SELECT c.id FROM customers c JOIN profiles p ON p.customer_id=c.id WHERE c.phone='+919000000012'")).rows;
+      const rows = (await pool.query("SELECT c.id FROM customers c WHERE c.phone='+919000000012'")).rows;
       assert.equal(rows.length, 1);
       assert.equal((await pool.query("SELECT count(*) n FROM customers WHERE phone='+919000000012'")).rows[0].n, 1);
       assert.equal((await admin.post('/api/admin/customer', { id: customerId, name: 'Conflict', phone: '9000000012' })).status, 409);
       assert.equal((await pool.query('SELECT phone FROM customers WHERE id=$1', [customerId])).rows[0].phone, '+919000000003');
     });
-    await t.test('Saving a legacy customer creates its missing login without changing customer identity', async () => {
-      const owner = (await pool.query("SELECT * FROM profiles WHERE username='owner'")).rows[0];
-      const legacy = (await pool.query("INSERT INTO customers(name,phone,created_by) VALUES('Legacy','+919000000013',$1) RETURNING id", [owner.id])).rows[0];
-      success(await admin.post('/api/admin/customer', { id: legacy.id, name: 'Legacy', phone: '9000000013' }));
-      assert.equal((await pool.query('SELECT count(*) n FROM profiles WHERE customer_id=$1', [legacy.id])).rows[0].n, 1);
-      const browser = new BrowserSession(config.origin);
-      const otp = success(await browser.post('/api/auth/otp/request', { mobile: '9000000013' }));
-      success(await browser.post('/api/auth/otp/verify', { code: otp.code }));
-      assert.equal(success(await browser.get('/api/user/bootstrap')).user.customer_id, legacy.id);
-    });
-    await t.test('Customer save rolls back if hosted identity provisioning or profile creation fails', async () => {
-      const owner = (await pool.query("SELECT * FROM profiles WHERE username='owner'")).rows[0];
-      const auth = new AuthService(pool, { ...config, authMode: 'supabase' });
-      auth.provider = () => ({ auth: { admin: { createUser: async () => ({ data: {}, error: new Error('Simulated provider failure') }) } } });
-      await assert.rejects(auth.saveCustomer(owner, { name: 'Provider rollback', phone: '9000000014' }));
-      assert.equal((await pool.query("SELECT count(*) n FROM customers WHERE phone='+919000000014'")).rows[0].n, 0);
-      let deleted = null;
-      const remoteId = '00000000-0000-4000-8000-000000000014';
-      auth.provision = async () => ({ username: 'owner', displayName: 'Conflict', remoteId });
-      auth.discardRemote = async id => { deleted = id; };
-      await assert.rejects(auth.saveCustomer(owner, { name: 'Profile rollback', phone: '9000000014' }));
-      assert.equal(deleted, remoteId);
-      assert.equal((await pool.query("SELECT count(*) n FROM customers WHERE phone='+919000000014'")).rows[0].n, 0);
-    });
-    await t.test('Unknown local numbers show an actionable response without a blank OTP step', async () => {
-      const browser = new BrowserSession(config.origin);
-      const result = success(await browser.post('/api/auth/otp/request', { mobile: '9000000015' }));
-      assert.equal(result.status, 'mobileUnknown');
-      assert.equal(result.code, undefined);
-    });
     await t.test('Admin-only Trash preserves linked financial records and enforces the restore window', async t => {
       const saved = success(await admin.post('/api/admin/customer', { name: 'Trash lifecycle', phone: '9000000021', assigned_employee_id: employeeId }));
+      await ensureCustomerLogin(saved.id);
       const liveLoan = success(await admin.post('/api/admin/loan', { customer_id: saved.id, amount: '10000', start_date: '2026-11-22' }));
       const separateLoan = success(await admin.post('/api/admin/loan', { customer_id: saved.id, amount: '10000', start_date: '2026-11-22' }));
       const schedule = success(await admin.get(`/api/admin/loan?id=${liveLoan.id}`)).schedule;
@@ -332,8 +272,8 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       success(await admin.post('/api/admin/foreclosure', {loan_id:liveLoan.id,mode:'Cash'}));
       success(await admin.post('/api/admin/foreclosure', {loan_id:separateLoan.id,mode:'Cash'}));
       const browser = new BrowserSession(config.origin);
-      const otp = success(await browser.post('/api/auth/otp/request', { mobile: '9000000021' }));
-      success(await browser.post('/api/auth/otp/verify', { code: otp.code }));
+      const loginCustomer = (await pool.query('SELECT id FROM customers WHERE phone=$1',['+919000000021'])).rows[0];
+      success(await browser.post('/api/auth/login',{space:'user',username:`SF2027${loginCustomer.id}`,password}));
       const profile = (await pool.query('SELECT * FROM profiles WHERE customer_id=$1', [saved.id])).rows[0];
       const assertRlsHidden = async loanOnly => {
         const client = await pool.connect();
@@ -463,12 +403,18 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
         const customer = (await upgrade.query("INSERT INTO customers(name,phone,created_by) VALUES('Existing customer','+919000000031',$1) RETURNING *", [owner.id])).rows[0];
         const loans = (await upgrade.query(`INSERT INTO loans(customer_id,principal_paise,deduction_paise,disbursed_paise,deduction_bps,tenure_months,due_day,start_date,created_by)
           VALUES($1,5000000,800000,4200000,1600,10,5,'2026-11-22',$2) RETURNING *`, [customer.id, owner.id])).rows;
+        const oldLogin=(await upgrade.query("INSERT INTO profiles(username,display_name,role,customer_id) VALUES('legacy.otp.customer','Existing customer','user',$1) RETURNING *",[customer.id])).rows[0];
         await migrate(upgrade); await migrate(upgrade);
+        const migratedLogin=(await upgrade.query('SELECT * FROM profiles WHERE id=$1',[oldLogin.id])).rows[0];
+        assert.equal(migratedLogin.username,`sf2027${customer.id}`);
+        assert.equal(migratedLogin.auth_user_id,oldLogin.auth_user_id);
+        assert.equal(migratedLogin.customer_id,customer.id);
+        assert.equal(migratedLogin.customer_password_ready,false);
         assert.deepEqual((await upgrade.query('SELECT id,phone FROM customers')).rows, [{ id: customer.id, phone: customer.phone }]);
         assert.equal((await upgrade.query('SELECT principal_paise FROM loans WHERE id=$1', [loans[0].id])).rows[0].principal_paise, 5000000);
         assert.equal((await upgrade.query('SELECT password_hash FROM saradha_private.credentials WHERE user_id=$1', [owner.id])).rows[0].password_hash, 'synthetic-unchanged-hash');
         assert.equal((await upgrade.query('SELECT deleted_at FROM customers WHERE id=$1', [customer.id])).rows[0].deleted_at, null);
-        assert.equal((await upgrade.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 8);
+        assert.equal((await upgrade.query('SELECT count(*) n FROM saradha_private.migrations')).rows[0].n, 9);
       } finally { await upgrade.end(); await controlPool.query(`DROP DATABASE "${name}"`); }
     });
     await t.test('Each new loan can use its own term without changing defaults or existing schedules', async () => {
@@ -508,14 +454,15 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       const owner = (await pool.query("SELECT * FROM profiles WHERE username='owner'")).rows[0];
       const auth = new AuthService(pool, config);
       const saved = success(await admin.post('/api/admin/customer', { name: 'Private retiring name', phone: '9000000041', address: 'Private retiring address', identity_reference: 'PRIVATE-REFERENCE' }));
+      await ensureCustomerLogin(saved.id);
       const loan = success(await admin.post('/api/admin/loan', { customer_id: saved.id, amount: '10000', start_date: '2026-11-22' }));
       const schedule = success(await admin.get(`/api/admin/loan?id=${loan.id}`)).schedule;
       const payment = success(await admin.post('/api/admin/payment', { loan_id: loan.id, installment_id: schedule[0].id, mode: 'Cash' }));
       success(await admin.post('/api/admin/foreclosure',{loan_id:loan.id,mode:'Cash'}));
       const profile = (await pool.query('SELECT * FROM profiles WHERE customer_id=$1', [saved.id])).rows[0];
       const oldBrowser = new BrowserSession(config.origin);
-      const challenge = success(await oldBrowser.post('/api/auth/otp/request', { mobile: '9000000041' }));
-      success(await oldBrowser.post('/api/auth/otp/verify', { code: challenge.code }));
+      const loginCustomer = (await pool.query('SELECT id FROM customers WHERE phone=$1',['+919000000041'])).rows[0];
+      success(await oldBrowser.post('/api/auth/login',{space:'user',username:`SF2027${loginCustomer.id}`,password}));
       success(await admin.post('/api/admin/trash', { kind: 'customer', id: saved.id }));
       await t.test('Before 30 days the phone stays reserved and contact details remain restorable', async () => {
         await pool.query("UPDATE customers SET deleted_at=now()-interval '29 days' WHERE id=$1", [saved.id]);
@@ -530,6 +477,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       await t.test('Phone reuse triggers retirement, removes contact data and creates a separate identity', async () => {
         await pool.query("UPDATE customers SET deleted_at=now()-interval '31 days' WHERE id=$1", [saved.id]);
         const replacement = success(await admin.post('/api/admin/customer', { name: 'New number owner', phone: '9000000041' }));
+      await ensureCustomerLogin(replacement.id);
         assert.notEqual(replacement.id, saved.id);
         const old = (await pool.query('SELECT * FROM customers WHERE id=$1', [saved.id])).rows[0];
         assert.equal(old.phone, ''); assert.equal(old.address, ''); assert.equal(old.identity_reference, '');
@@ -543,8 +491,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
         // Clear only the synthetic rate-limit fixture to obtain a new challenge immediately.
         await pool.query('DELETE FROM saradha_private.auth_attempts');
         const newBrowser = new BrowserSession(config.origin);
-        const otp = success(await newBrowser.post('/api/auth/otp/request', { mobile: '9000000041' }));
-        success(await newBrowser.post('/api/auth/otp/verify', { code: otp.code }));
+        success(await newBrowser.post('/api/auth/login',{space:'user',username:`SF2027${replacement.id}`,password}));
         const state = success(await newBrowser.get('/api/user/bootstrap'));
         assert.equal(state.user.customer_id, replacement.id);
         assert.deepEqual(state.loans, []); assert.deepEqual(state.payments, []);
@@ -559,6 +506,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       });
       await t.test('Provider failures keep numbers reserved and a retry handles an already-removed identity', async () => {
         const pending = success(await admin.post('/api/admin/customer', { name: 'Provider retry', phone: '9000000042' }));
+      await ensureCustomerLogin(pending.id);
         const original = (await pool.query('SELECT * FROM profiles WHERE customer_id=$1', [pending.id])).rows[0];
         success(await admin.post('/api/admin/trash', { kind: 'customer', id: pending.id }));
         await pool.query("UPDATE customers SET deleted_at=now()-interval '31 days' WHERE id=$1", [pending.id]);
@@ -580,6 +528,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       });
       await t.test('Concurrent retirement performs one provider deletion and one audit event', async () => {
         const saved = success(await admin.post('/api/admin/customer', { name: 'Concurrent retire', phone: '9000000043' }));
+      await ensureCustomerLogin(saved.id);
         success(await admin.post('/api/admin/trash', { kind: 'customer', id: saved.id }));
         await pool.query("UPDATE customers SET deleted_at=now()-interval '31 days' WHERE id=$1", [saved.id]);
         const remote = new AuthService(pool, { ...config, authMode: 'supabase' });
@@ -590,6 +539,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       });
       await t.test('Importing old expired financial backups cannot reintroduce retired contact details', async () => {
         const saved = success(await admin.post('/api/admin/customer', { name: 'Expired backup name', phone: '9000000044', address: 'Expired backup address' }));
+      await ensureCustomerLogin(saved.id);
         success(await admin.post('/api/admin/trash', { kind: 'customer', id: saved.id }));
         await pool.query("UPDATE customers SET deleted_at=now()-interval '31 days' WHERE id=$1", [saved.id]);
         const backup = success(await admin.get('/api/admin/backup'));
@@ -617,6 +567,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
     });
     await t.test('Server startup automatically retires expired customer records before serving requests', async () => {
       const saved = success(await admin.post('/api/admin/customer', { name: 'Startup retirement', phone: '9000000045' }));
+      await ensureCustomerLogin(saved.id);
       success(await admin.post('/api/admin/trash', { kind: 'customer', id: saved.id }));
       await pool.query("UPDATE customers SET deleted_at=now()-interval '31 days' WHERE id=$1", [saved.id]);
       const child = spawn(process.execPath, ['server/index.js'], {
@@ -641,6 +592,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
     });
     await t.test('Financial controls block unpaid deletion and preserve balanced repayment totals', async () => {
       const saved=success(await admin.post('/api/admin/customer',{name:'Financial guards',phone:'9000000061',assigned_employee_id:employeeId}));
+      await ensureCustomerLogin(saved.id);
       const created=success(await admin.post('/api/admin/loan',{customer_id:saved.id,amount:'10000',start_date:'2026-11-22',tenure_months:3}));
       let loan=success(await admin.get(`/api/admin/loan?id=${created.id}`));
       const paid=success(await admin.post('/api/admin/payment',{loan_id:created.id,installment_id:loan.schedule[0].id,mode:'Cash'}));
@@ -669,6 +621,7 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       success(await admin.post('/api/admin/void',{id:closed.id,reason:'Synthetic settlement reversed'}));
       assert.equal((await admin.post('/api/admin/trash',{kind:'loan',id:created.id})).status,409);
       const legacy=success(await admin.post('/api/admin/customer',{name:'Legacy hidden debt',phone:'9000000062'}));
+      await ensureCustomerLogin(legacy.id);
       const debt=success(await admin.post('/api/admin/loan',{customer_id:legacy.id,amount:'10000',start_date:'2026-11-22'}));
       await pool.query("UPDATE customers SET deleted_at=now()-interval '31 days',deleted_by=created_by WHERE id=$1",[legacy.id]);
       const retention=new AuthService(pool,config);
@@ -679,84 +632,9 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       assert.equal(success(await admin.get('/api/admin/trash')).find(row=>row.kind==='customer'&&row.id===legacy.id).cleanup_status,'balance_blocked');
       assert.equal((await employee.get('/api/employee/financial-checks')).status,403);
     });
-    await t.test('Existing mobile changes require an Admin-approved, session-bound OTP proof',async()=>{
-      await pool.query('DELETE FROM saradha_private.auth_attempts');
-      const saved=success(await admin.post('/api/admin/customer',{name:'Verified change',phone:'9000000063',assigned_employee_id:employeeId}));
-      const loan=success(await admin.post('/api/admin/loan',{customer_id:saved.id,amount:'10000',start_date:'2026-11-22'}));
-      const oldProfile=(await pool.query('SELECT * FROM profiles WHERE customer_id=$1',[saved.id])).rows[0];
-      const oldBrowser=new BrowserSession(config.origin);
-      const login=success(await oldBrowser.post('/api/auth/otp/request',{mobile:'9000000063'}));
-      success(await oldBrowser.post('/api/auth/otp/verify',{code:login.code}));
-      assert.equal((await employee.post('/api/employee/customer',{id:saved.id,name:'Verified change',phone:'9000000064'})).status,403);
-      assert.equal((await admin.post('/api/admin/customer',{id:saved.id,name:'Verified change',phone:'9000000064'})).status,409);
-      assert.equal((await employee.post('/api/employee/mobile-change-request',{id:saved.id,phone:'9000000064',reason:'Identity checked',identity_confirmed:'1'})).status,403);
-      assert.equal((await admin.post('/api/admin/mobile-change-request',{id:saved.id,phone:'9000000064',reason:'Identity checked'})).status,422);
-      const proof=success(await admin.post('/api/admin/mobile-change-request',{id:saved.id,phone:'9000000064',reason:'Identity documents checked in person',identity_confirmed:'1'}));
-      assert.equal((await pool.query('SELECT phone FROM customers WHERE id=$1',[saved.id])).rows[0].phone,'+919000000063');
-      assert.equal((await oldBrowser.get('/api/user/bootstrap')).status,200);
-      const otherAdmin=new BrowserSession(config.origin);
-      success(await otherAdmin.post('/api/auth/login',{space:'admin',username:'owner',password}));
-      assert.equal((await otherAdmin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code})).status,403);
-      const wrong=proof.code==='000000'?'111111':'000000';
-      assert.equal((await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:wrong})).status,401);
-      success(await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code}));
-      assert.equal((await oldBrowser.get('/api/user/bootstrap')).status,401);
-      assert.equal((await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code})).status,403);
-      const next=(await pool.query('SELECT * FROM profiles WHERE customer_id=$1',[saved.id])).rows[0];
-      assert.equal(next.id,oldProfile.id);assert.notEqual(next.auth_user_id,oldProfile.auth_user_id);
-      const customer=new BrowserSession(config.origin);
-      const otp=success(await customer.post('/api/auth/otp/request',{mobile:'9000000064'}));
-      success(await customer.post('/api/auth/otp/verify',{code:otp.code}));
-      assert.equal(success(await customer.get('/api/user/bootstrap')).user.customer_id,saved.id);
-      assert.equal(success(await customer.get(`/api/user/loan?id=${loan.id}`)).customer_id,saved.id);
-      assert.equal((await customer.post('/api/user/mobile-change-request',{id:saved.id,phone:'9000000065',reason:'Not allowed',identity_confirmed:'1'})).status,403);
-    });
-    await t.test('Wrong or expired mobile proofs never replace the existing customer mobile',async()=>{
-      await pool.query('DELETE FROM saradha_private.auth_attempts');
-      const saved=success(await admin.post('/api/admin/customer',{name:'Proof limits',phone:'9000000065'}));
-      let proof=success(await admin.post('/api/admin/mobile-change-request',{id:saved.id,phone:'9000000066',reason:'Identity reviewed',identity_confirmed:'1'}));
-      const wrong=proof.code==='000000'?'111111':'000000';
-      for(let i=0;i<5;i++) assert.equal((await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:wrong})).status,401);
-      assert.equal((await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code})).status,409);
-      proof=success(await admin.post('/api/admin/mobile-change-request',{id:saved.id,phone:'9000000067',reason:'Identity reviewed again',identity_confirmed:'1'}));
-      await pool.query("UPDATE saradha_private.mobile_changes SET expires_at=now()-interval '1 second' WHERE customer_id=$1",[saved.id]);
-      assert.equal((await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code})).status,409);
-      assert.equal((await pool.query('SELECT phone FROM customers WHERE id=$1',[saved.id])).rows[0].phone,'+919000000065');
-      await cleanupMobileChanges(new AuthService(pool,config));
-      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.mobile_changes WHERE customer_id=$1',[saved.id])).rows[0].n,0);
-    });
-    await t.test('Hosted mobile verification swaps identity only after provider proof and safely retries old identity cleanup',async()=>{
-      await pool.query('DELETE FROM saradha_private.auth_attempts');
-      const saved=success(await admin.post('/api/admin/customer',{name:'Hosted proof simulation',phone:'9000000068'}));
-      const old=(await pool.query('SELECT * FROM profiles WHERE customer_id=$1',[saved.id])).rows[0];
-      const owner=(await pool.query("SELECT * FROM profiles WHERE username='owner'")).rows[0];
-      const sessionHash=createHash('sha256').update(admin.cookies.get('sf_session_admin')).digest('hex');
-      const auth=new AuthService(pool,{...config,authMode:'supabase'});
-      const id='00000000-0000-4000-8000-000000000069';
-      let valid=false,failDelete=true;
-      const deleted=[];
-      auth.provider=()=>({auth:{admin:{
-        createUser:async input=>{assert.equal(input.phone_confirm,false);return {data:{user:{id}},error:null};},
-        deleteUser:async value=>{deleted.push(value);return {error:failDelete?{status:503}:null};}
-      },signInWithOtp:async input=>{assert.equal(input.options.shouldCreateUser,false);return {error:null};},
-      verifyOtp:async()=>({error:null,data:{user:{id:valid?id:'00000000-0000-4000-8000-000000000099',phone:'+919000000069'},session:{access_token:'synthetic-test-token'}}})}});
-      const proof=await startMobileChange(auth,owner,sessionHash,{id:saved.id,phone:'9000000069',reason:'Verified identity in person',identity_confirmed:true});
-      assert.equal(proof.code,undefined);
-      await assert.rejects(verifyMobileChange(auth,owner,sessionHash,{request_id:proof.request_id,code:'123456'}));
-      assert.equal((await pool.query('SELECT auth_user_id FROM profiles WHERE id=$1',[old.id])).rows[0].auth_user_id,old.auth_user_id);
-      valid=true;
-      const result=await verifyMobileChange(auth,owner,sessionHash,{request_id:proof.request_id,code:'123456'});
-      assert.equal(result.cleanup_pending,1);
-      assert.equal((await pool.query('SELECT auth_user_id FROM profiles WHERE id=$1',[old.id])).rows[0].auth_user_id,id);
-      assert(deleted.includes(old.auth_user_id));assert(!deleted.includes(id));
-      failDelete=false;await cleanupMobileChanges(auth,true);
-      assert.equal((await pool.query('SELECT count(*) n FROM saradha_private.auth_cleanup WHERE auth_user_id=$1',[old.auth_user_id])).rows[0].n,0);
-      await pool.query('INSERT INTO saradha_private.auth_cleanup(auth_user_id) VALUES($1)',[id]);
-      await cleanupMobileChanges(auth,true);assert(!deleted.includes(id));
-      assert.equal((await employee.get('/api/employee/auth-cleanup')).status,403);
-    });
     await t.test('Even fully-paid legacy records with mismatched schedules cannot be deleted or anonymized',async()=>{
       const customer=success(await admin.post('/api/admin/customer',{name:'Paid mismatch review',phone:'9000000071'}));
+      await ensureCustomerLogin(customer.id);
       const loan=success(await admin.post('/api/admin/loan',{customer_id:customer.id,amount:'10000',start_date:'2026-11-22',tenure_months:1}));
       success(await admin.post('/api/admin/foreclosure',{loan_id:loan.id,mode:'Cash'}));
       await pool.query('UPDATE installments SET amount_paise=amount_paise-100 WHERE loan_id=$1',[loan.id]);
@@ -775,10 +653,10 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       success(await browser.post('/api/auth/login',{space:'employee',username:'recovery.employee',password:original}));
       const body={id:person.id,identity_confirmed:'1',reason:'Identity checked in person',temporary_password:temporary,confirm_password:temporary};
       assert.equal((await employee.post('/api/employee/employee-password-reset',body)).status,403);
-      success(await admin.post('/api/admin/customer',{name:'Recovery customer',phone:'9000000089'}));
+      const recoveryCustomer=success(await admin.post('/api/admin/customer',{name:'Recovery customer',phone:'9000000089'}));
+      await ensureCustomerLogin(recoveryCustomer.id);
       const visitor=new BrowserSession(config.origin);
-      const otp=success(await visitor.post('/api/auth/otp/request',{mobile:'9000000089'}));
-      success(await visitor.post('/api/auth/otp/verify',{code:otp.code}));
+      success(await visitor.post('/api/auth/login',{space:'user',username:`SF2027${recoveryCustomer.id}`,password}));
       assert.equal((await visitor.post('/api/user/employee-password-reset',body)).status,403);
       assert.equal((await admin.post('/api/admin/employee-password-reset',{...body,identity_confirmed:false})).status,422);
       const owner=(await pool.query("SELECT * FROM profiles WHERE username='owner'")).rows[0];
@@ -867,76 +745,6 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       assert.equal(attempts.filter(x=>x.status==='fulfilled').length,2);
       assert.equal((await pool.query('SELECT attempts FROM saradha_private.sms_daily_usage')).rows[0].attempts,2);
       const db=await pool.connect();try{await db.query('BEGIN');await db.query('SET LOCAL ROLE authenticated');await assert.rejects(()=>db.query('SELECT * FROM saradha_private.sms_daily_usage'));}finally{await db.query('ROLLBACK');db.release();}
-    });
-    await t.test('SMS customer sign-in and Admin mobile approval use provider proof without sample-code fallback',async()=>{
-      const cfg={...config,smsProvider:'twilio',twilioAllowedPhones:['+919000000091','+919000000092','+919000000093'],twilioDailyLimit:20,twilioAccountSid:'AC'+'1'.repeat(32),twilioServiceSid:'VA'+'2'.repeat(32),twilioAuthToken:'3'.repeat(32)};
-      await pool.query('DELETE FROM saradha_private.sms_daily_usage');
-      const realFetch=globalThis.fetch,verifications=new Map();let calls=0,mode='ok';
-      globalThis.fetch=async(url,options)=>{
-        if(!String(url).startsWith('https://verify.twilio.com/')) return realFetch(url,options);
-        calls++;const values=new URLSearchParams(options.body);
-        if(mode==='failure')return new Response(JSON.stringify({code:20003,message:'Secret '+cfg.twilioAuthToken}),{status:401});
-        if(String(url).endsWith('/Verifications')){
-          const sid='VE'+randomBytes(16).toString('hex');verifications.set(sid,values.get('To'));
-          return new Response(JSON.stringify({sid,account_sid:cfg.twilioAccountSid,service_sid:cfg.twilioServiceSid,to:values.get('To'),channel:'sms',status:'pending'}));
-        }
-        const sid=values.get('VerificationSid'),phone=verifications.get(sid);
-        return new Response(JSON.stringify({sid,account_sid:cfg.twilioAccountSid,service_sid:cfg.twilioServiceSid,to:mode==='mismatch'?'+919000000099':phone,channel:'sms',status:values.get('Code')==='654321'?'approved':'pending'}));
-      };
-      const smsServer=createApp(pool,cfg).listen(0,'127.0.0.1');await new Promise(r=>smsServer.once('listening',r));cfg.origin=`http://127.0.0.1:${smsServer.address().port}`;
-      try {
-        const owner=new BrowserSession(cfg.origin),visitor=new BrowserSession(cfg.origin),outsider=new BrowserSession(cfg.origin);
-        success(await owner.post('/api/auth/login',{space:'admin',username:'owner',password}));
-        const pub=success(await owner.get('/api/config'));assert.equal(pub.localOtp,false);assert(!JSON.stringify(pub).includes(cfg.twilioAuthToken));
-        const saved=success(await owner.post('/api/admin/customer',{name:'SMS trial fixture',phone:'9000000091'}));
-        const request=success(await visitor.post('/api/auth/otp/request',{mobile:'9000000091'}));assert(!Object.hasOwn(request,'code'));
-        assert.equal((await outsider.post('/api/auth/otp/verify',{code:'654321'})).status,401);
-        mode='mismatch';assert.equal((await visitor.post('/api/auth/otp/verify',{code:'654321'})).status,401);
-        mode='ok';assert.equal((await visitor.post('/api/auth/otp/verify',{code:'111111'})).status,401);
-        success(await visitor.post('/api/auth/otp/verify',{code:'654321'}));
-        assert.equal(success(await visitor.get('/api/user/bootstrap')).user.customer_id,saved.id);
-        assert.equal((await visitor.post('/api/auth/otp/verify',{code:'654321'})).status,401);
-        const proof=success(await owner.post('/api/admin/mobile-change-request',{id:saved.id,phone:'9000000092',reason:'Verified SMS trial fixture identity',identity_confirmed:true}));assert(!Object.hasOwn(proof,'code'));
-        assert.equal((await owner.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:'111111'})).status,401);
-        success(await owner.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:'654321'}));
-        assert.equal((await visitor.get('/api/user/bootstrap')).status,401);
-        success(await visitor.post('/api/auth/otp/request',{mobile:'9000000092'}));success(await visitor.post('/api/auth/otp/verify',{code:'654321'}));
-        assert.equal(success(await visitor.get('/api/user/bootstrap')).user.customer_id,saved.id);
-        // Send failure never reveals a local code and never installs a usable challenge.
-        success(await owner.post('/api/admin/customer',{name:'SMS failure fixture',phone:'9000000093'}));
-        mode='failure';const failed=await outsider.post('/api/auth/otp/request',{mobile:'9000000093'});assert.equal(failed.status,503);assert(!JSON.stringify(failed).includes(cfg.twilioAuthToken));assert(!failed.data?.code);
-        assert.equal((await outsider.post('/api/auth/otp/verify',{code:'654321'})).status,401);
-        mode='ok';const before=calls;
-        success(await owner.post('/api/admin/customer',{name:'Not allowlisted fixture',phone:'9000000094'}));
-        assert.equal((await outsider.post('/api/auth/otp/request',{mobile:'9000000094'})).status,403);assert.equal(calls,before);
-        const unknown=success(await outsider.post('/api/auth/otp/request',{mobile:'9000000095'}));assert.equal(unknown.status,'mobileUnknown');assert.equal(calls,before);
-      }finally{await new Promise(r=>smsServer.close(r));globalThis.fetch=realFetch;}
-    });
-    await t.test('Provider changes and expired SMS proofs cannot use local fallback or bypass five-attempt limits',async()=>{
-      const cfg={...config,smsProvider:'twilio',twilioAllowedPhones:['+919000000096'],twilioDailyLimit:10,twilioAccountSid:'AC'+'1'.repeat(32),twilioServiceSid:'VA'+'2'.repeat(32),twilioAuthToken:'3'.repeat(32)};
-      const person=success(await admin.post('/api/admin/customer',{name:'SMS limits fixture',phone:'9000000096'}));
-      const auth=new AuthService(pool,cfg);let sends=0,checks=0;
-      auth.twilio={send:async()=>{sends++;return {sid:'VE'+'7'.repeat(32),service:cfg.twilioServiceSid};},check:async()=>{checks++;return false;}};
-      const makeResponse=()=>{const headers=[];return {headers,append:(name,value)=>headers.push(value)};};
-      const req={ip:'sms-fixture',headers:{}};let res=makeResponse();
-      await auth.requestOtp(req,res,{mobile:'9000000096'});const cookie=res.headers.find(x=>x.startsWith('sf_otp='));req.headers.cookie=cookie.split(';')[0];
-      for(let n=0;n<5;n++)await assert.rejects(()=>auth.verifyOtp(req,makeResponse(),{code:'111111'}),e=>e.status===401);
-      await assert.rejects(()=>auth.verifyOtp(req,makeResponse(),{code:'111111'}),e=>e.status===401);assert.equal(checks,5);
-      await pool.query('DELETE FROM saradha_private.auth_attempts');
-      res=makeResponse();await auth.requestOtp(req,res,{mobile:'9000000096'});req.headers.cookie=res.headers.find(x=>x.startsWith('sf_otp=')).split(';')[0];
-      await pool.query("UPDATE saradha_private.otp_challenges SET expires_at=now()-interval '1 minute' WHERE user_id=(SELECT id FROM profiles WHERE customer_id=$1)",[person.id]);
-      await assert.rejects(()=>auth.verifyOtp(req,makeResponse(),{code:'111111'}),e=>e.status===401);assert.equal(checks,5);
-      await pool.query('DELETE FROM saradha_private.auth_attempts');
-      res=makeResponse();await auth.requestOtp(req,res,{mobile:'9000000096'});req.headers.cookie=res.headers.find(x=>x.startsWith('sf_otp=')).split(';')[0];
-      auth.config={...cfg,smsProvider:'local'};
-      await assert.rejects(()=>auth.verifyOtp(req,makeResponse(),{code:'111111'}),e=>e.status===401);assert.equal(checks,5);assert.equal(sends,3);
-      await pool.query('DELETE FROM saradha_private.auth_attempts');
-      const localAuth=new AuthService(pool,{...config,smsProvider:'local'});res=makeResponse();
-      const sample=await localAuth.requestOtp(req,res,{mobile:'9000000096'});req.headers.cookie=res.headers.find(x=>x.startsWith('sf_otp=')).split(';')[0];
-      await pool.query("UPDATE saradha_private.otp_challenges SET otp_provider='legacy' WHERE user_id=(SELECT id FROM profiles WHERE customer_id=$1)",[person.id]);
-      localAuth.config=cfg;localAuth.twilio=auth.twilio;
-      await assert.rejects(()=>localAuth.verifyOtp(req,makeResponse(),{code:sample.code}),e=>e.status===401);assert.equal(checks,5);
-
     });
     await t.test('Render-generated secrets and HTTPS origin configure hosted Auth without enabling local OTP',async()=>{
       const key=randomBytes(32),setup=randomBytes(32).toString('base64');

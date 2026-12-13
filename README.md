@@ -1,3 +1,5 @@
+> **Current customer access (13 December 2026):** Customer OTP login has been replaced with Admin-created SF2027 login IDs and passwords. Follow [CUSTOMER_LOGIN_UPDATE.md](CUSTOMER_LOGIN_UPDATE.md) for migration, account creation and password reset. Earlier SMS setup instructions below describe the previous version.
+
 # Render + Supabase hosting copy
 
 Start with [START_HERE.md](START_HERE.md). This is a separate online test project; keep your existing local installation. The included render.yaml selects one Free Docker web service and external Supabase settings. It does not create an online deployment without your account setup.

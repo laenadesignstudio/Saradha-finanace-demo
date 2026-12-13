@@ -32,15 +32,13 @@ export function createApp(pool, config) {
   });
   app.get('/api/config', async (request, response) => {
     const { initialized } = (await pool.query('SELECT initialized FROM settings WHERE id=1')).rows[0];
-    response.json({ ok: true, data: { today: indiaToday(), authMode: config.authMode, localOtp: config.authMode === 'local' && config.smsProvider!=='twilio', initialized } });
+    response.json({ ok: true, data: { today: indiaToday(), authMode: config.authMode, localOtp: false, customerLogin: 'password', initialized } });
   });
   app.post('/api/auth/setup', async (request, response) => {
     await auth.limit('setup-ip', '', request.ip, 10);
     response.json({ ok: true, data: await auth.setupAdmin(request.body) });
   });
   app.post('/api/auth/login', async (request, response) => response.json({ ok: true, data: await auth.login(request, response, request.body) }));
-  app.post('/api/auth/otp/request', async (request, response) => response.json({ ok: true, data: await auth.requestOtp(request, response, request.body) }));
-  app.post('/api/auth/otp/verify', async (request, response) => response.json({ ok: true, data: await auth.verifyOtp(request, response, request.body) }));
   app.get('/api/auth/session', async (request, response) => {
     const session = await auth.session(request, request.query.space, true);
     response.json({ ok: true, data: { user: session.user, csrf: session.csrf, mfaRequired: session.mfaRequired } });
@@ -75,6 +73,7 @@ export function createApp(pool, config) {
       settings: () => saveSettings(pool, session.user, request.body),
       account: () => auth.createAccount(session.user, request.body),
       'employee-password-reset': () => auth.resetEmployeePassword(session.user, request.body),
+      'account-password-reset': () => auth.resetAccountPassword(session.user, request.body),
       'account-update': () => auth.changeAccount(session.user, request.body),
       password: () => auth.changePassword(session.user, request.body),
       import: () => importFinancial(pool, session.user, request.body),

@@ -9,7 +9,7 @@
     "dev": "node --watch --env-file-if-exists=.env server/index.js",
     "configure": "node scripts/configure-local.js",
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.js",
-    "test": "node --env-file-if-exists=.env --test tests/integration.test.js"
+    "test": "node --env-file-if-exists=.env --test tests/*.test.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",
