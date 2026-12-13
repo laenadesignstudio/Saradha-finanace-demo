@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { parse as parseCookies, serialize as serializeCookie } from 'cookie';
 import { createClient } from '@supabase/supabase-js';
@@ -9,12 +9,14 @@ import { audit, visibleCustomer, saveCustomer as saveCustomerRecord } from './do
 import { TwilioVerify } from './twilio.js';
 import { cleanupMobileChanges } from './mobile-change.js';
 
+export const customerLoginId = id => `SF2027${integer(id, 'customer')}`;
+
 const scrypt = promisify(scryptCallback);
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const randomToken = () => randomBytes(32).toString('hex');
 const cookieName = space => `sf_session_${space}`;
 const validSpace = value => ['admin', 'employee', 'user'].includes(value);
-const safeUser = user => ({ id: user.id, username: user.username, display_name: user.display_name, role: user.role, customer_id: user.customer_id, active: user.active, session_version: user.session_version ?? user.current_version, must_change_password: !!user.must_change_password });
+const safeUser = user => ({ id: user.id, username: user.role === 'user' ? user.username.toUpperCase() : user.username, display_name: user.display_name, role: user.role, customer_id: user.customer_id, active: user.active, session_version: user.session_version ?? user.current_version, must_change_password: !!user.must_change_password });
 
 function equalSecret(left, right) {
   const a = Buffer.from(String(left));
@@ -102,9 +104,10 @@ export class AuthService {
     const token = parseCookies(request.headers.cookie || '')[cookieName(space)];
     requireCondition(token && /^[a-f0-9]{64}$/.test(token), 401, 'Sign in to continue.');
     const tokenHash = sha256(token);
-    const result = (await this.pool.query(`SELECT s.*,p.id,p.username,p.display_name,p.role,p.customer_id,p.active,p.deleted_at,p.auth_user_id,p.must_change_password,p.temporary_password_expires_at,p.session_version current_version,c.deleted_at customer_deleted_at
+    const result = (await this.pool.query(`SELECT s.*,p.id,p.username,p.display_name,p.role,p.customer_id,p.active,p.deleted_at,p.auth_user_id,p.must_change_password,p.temporary_password_expires_at,p.customer_password_ready,p.session_version current_version,c.deleted_at customer_deleted_at
       FROM saradha_private.sessions s JOIN profiles p ON p.id=s.user_id LEFT JOIN customers c ON c.id=p.customer_id WHERE s.token_hash=$1`, [tokenHash])).rows[0];
     requireCondition(result && result.active && !result.deleted_at && !result.customer_deleted_at && result.role === space && result.current_version === result.session_version
+      && (result.role !== 'user' || result.customer_password_ready)
       && new Date(result.expires_at) > new Date() && new Date(result.absolute_expires_at) > new Date(), 401, 'Your session expired. Sign in again.');
     if (this.config.authMode === 'supabase') {
       requireCondition(result.provider_tokens, 401, 'Sign in using the configured authentication service.');
@@ -125,7 +128,7 @@ export class AuthService {
       result.providerSession = tokens;
     }
     requireCondition(!result.must_change_password || (result.temporary_password_expires_at && new Date(result.temporary_password_expires_at)>new Date()),401,'Temporary password expired. Ask Admin to reset it again.');
-    if (!allowRestrictedSession && !allowPasswordChange) requireCondition(!result.must_change_password,423,'Change your temporary password before opening the employee portal.');
+    if (!allowRestrictedSession && !allowPasswordChange) requireCondition(!result.must_change_password,423,'Change your temporary password before opening the portal.');
     await this.pool.query("UPDATE saradha_private.sessions SET expires_at=LEAST(absolute_expires_at,now()+interval '30 minutes') WHERE token_hash=$1", [tokenHash]);
     return { user: safeUser(result), csrf: result.csrf_token, tokenHash, providerSession: result.providerSession, mfaRequired: false };
   }
@@ -136,20 +139,20 @@ export class AuthService {
 
   async login(request, response, input) {
     const space = String(input.space);
-    requireCondition(['admin', 'employee'].includes(space), 422, 'Customers sign in with a mobile OTP.');
+    requireCondition(validSpace(space), 422, 'Choose a valid portal.');
     const username = text(input.username, 'username', 100).toLowerCase();
     const password = typeof input.password === 'string' ? input.password : '';
     requireCondition(password.length > 0 && password.length <= 128, 422, 'Enter a password of up to 128 characters.');
     const key = await this.limit('password', username, request.ip);
     await this.limit('password-ip', '', request.ip, 50);
-    const user = (await this.pool.query('SELECT p.*,c.password_hash FROM profiles p LEFT JOIN saradha_private.credentials c ON c.user_id=p.id WHERE p.username=$1', [username])).rows[0];
+    const user = (await this.pool.query('SELECT p.*,c.password_hash,cu.phone,cu.deleted_at customer_deleted_at FROM profiles p LEFT JOIN saradha_private.credentials c ON c.user_id=p.id LEFT JOIN customers cu ON cu.id=p.customer_id WHERE lower(p.username)=$1', [username])).rows[0];
     let tokens = null;
     if (this.config.authMode === 'local') {
       const valid = await verifyPassword(password, user?.password_hash);
-      requireCondition(valid && user?.active && !user.deleted_at && user.role === space, 401, 'Incorrect sign-in details for this portal.');
+      requireCondition(valid && user?.active && !user.deleted_at && !user.customer_deleted_at && (user.role !== 'user' || user.customer_password_ready) && user.role === space, 401, 'Incorrect sign-in details for this portal.');
     } else {
-      requireCondition(user?.active && !user.deleted_at && user.role === space && user.login_email, 401, 'Incorrect sign-in details for this portal.');
-      const { data, error } = await this.provider().auth.signInWithPassword({ email: user.login_email, password });
+      requireCondition(user?.active && !user.deleted_at && !user.customer_deleted_at && (user.role !== 'user' || user.customer_password_ready) && user.role === space && (user.role === 'user' ? user.phone : user.login_email), 401, 'Incorrect sign-in details for this portal.');
+      const { data, error } = await this.provider().auth.signInWithPassword({ ...(user.role === 'user' ? { phone: user.phone } : { email: user.login_email }), password });
       requireCondition(!error && data.user?.id === user.auth_user_id && data.session, 401, 'Incorrect sign-in details for this portal.');
       tokens = data.session;
     }
@@ -159,68 +162,6 @@ export class AuthService {
     return this.makeSession(response, user, tokens);
   }
 
-  async requestOtp(request, response, input) {
-    const phone = mobileNumber(input.mobile, this.config.authMode === 'local');
-    await this.limit('otp-phone', phone, request.ip, 3, 900);
-    await this.limit('otp-ip', '', request.ip, 20, 900);
-    await this.limit('otp-resend', phone, '', 1, 60);
-    await this.retireExpiredCustomers({ phone });
-    const users = (await this.pool.query("SELECT p.*,c.phone FROM profiles p JOIN customers c ON c.id=p.customer_id WHERE c.phone=$1 AND c.deleted_at IS NULL AND p.deleted_at IS NULL AND p.role='user' AND p.active", [phone])).rows;
-    const challenge = randomToken();
-    this.cookie(response, 'sf_otp', challenge, 300);
-    if (users.length !== 1) return { status: this.config.authMode === 'local' ? 'mobileUnknown' : 'ok', mobile: phone.slice(3) };
-    const user = users[0];
-    const code = String(randomInt(0, 1000000)).padStart(6, '0');
-    const sms = this.config.smsProvider==='twilio' ? await this.twilio.send(phone) : null;
-    const otpProvider=this.config.authMode==='supabase'?'supabase':sms?'twilio':'local';
-    if (this.config.authMode === 'supabase') {
-      const sent = await this.provider().auth.signInWithOtp({ phone, options: { shouldCreateUser: false } });
-      requireCondition(!sent.error, 503, 'The OTP could not be sent. Please try again later.');
-    }
-    const hash = createHmac('sha256', this.config.encryptionKey).update(`${challenge}|${code}`).digest('hex');
-    await transaction(this.pool, async client => {
-      await client.query('SELECT id FROM profiles WHERE id=$1 FOR UPDATE', [user.id]);
-      await client.query('UPDATE saradha_private.otp_challenges SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL', [user.id]);
-      await client.query("INSERT INTO saradha_private.otp_challenges(token_hash,user_id,phone,code_hash,otp_provider,verification_sid,verification_service_sid,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '5 minutes')", [sha256(challenge), user.id, phone, hash,otpProvider,sms?.sid||null,sms?.service||null]);
-    });
-    return { status: 'ok', mobile: phone.slice(3), ...(this.config.authMode === 'local' && !sms ? { code } : {}) };
-  }
-
-  async verifyOtp(request, response, input) {
-    const token = parseCookies(request.headers.cookie || '').sf_otp || '';
-    const code = String(input.code ?? '').replace(/[௦-௯]/g, digit => String(digit.charCodeAt(0) - 0x0be6));
-    requireCondition(/^\d{6}$/.test(code) && /^[a-f0-9]{64}$/.test(token), 401, 'Enter the current six-digit OTP.');
-    await this.limit('otp-verify-ip', '', request.ip, 30);
-    const result = await transaction(this.pool, async client => {
-      const challenge = (await client.query(`SELECT o.*,p.*,o.phone challenge_phone,c.phone current_phone,c.deleted_at customer_deleted_at,o.expires_at challenge_expires,o.user_id challenge_user
-        FROM saradha_private.otp_challenges o JOIN profiles p ON p.id=o.user_id JOIN customers c ON c.id=p.customer_id
-        WHERE o.token_hash=$1 FOR UPDATE OF o`, [sha256(token)])).rows[0];
-      if (!challenge || challenge.consumed_at || challenge.attempts >= 5 || new Date(challenge.challenge_expires) <= new Date()
-          || !challenge.active || challenge.deleted_at || challenge.customer_deleted_at || challenge.role !== 'user' || challenge.current_phone !== challenge.challenge_phone) return null;
-      let tokens = null;
-      let valid = false;
-      const expectedProvider=this.config.authMode==='supabase'?'supabase':this.config.smsProvider==='twilio'?'twilio':'local';
-      if(challenge.otp_provider!=='legacy' && challenge.otp_provider!==expectedProvider) return null;
-      if(challenge.otp_provider==='legacy' && expectedProvider==='twilio') return null;
-      if (expectedProvider==='twilio') valid=await this.twilio.check(challenge.verification_sid,challenge.verification_service_sid,challenge.challenge_phone,code);
-      else if (this.config.authMode === 'local') {
-        valid = equalSecret(challenge.code_hash, createHmac('sha256', this.config.encryptionKey).update(`${token}|${code}`).digest('hex'));
-      } else {
-        const { data, error } = await this.provider().auth.verifyOtp({ phone: challenge.challenge_phone, token: code, type: 'sms' });
-        valid = !error && data.user?.id === challenge.auth_user_id && Boolean(data.session);
-        tokens = data.session;
-      }
-      // Commit failed-attempt counters as well as successful consumption.
-      await client.query('UPDATE saradha_private.otp_challenges SET attempts=attempts+1,consumed_at=CASE WHEN $1 THEN now() ELSE consumed_at END WHERE token_hash=$2', [valid, sha256(token)]);
-      if (!valid) return null;
-      await audit(client, challenge, 'account.signed_in', 'Customer OTP');
-      return { user: challenge, tokens };
-    });
-    requireCondition(result, 401, 'OTP is invalid or expired. Request a new code.');
-    this.cookie(response, 'sf_otp', '', 0);
-    return this.makeSession(response, result.user, result.tokens);
-  }
-
   async logout(request, response, session) {
     await this.pool.query('DELETE FROM saradha_private.sessions WHERE token_hash=$1', [session.tokenHash]);
     this.cookie(response, cookieName(session.user.role), '', 0);
@@ -228,21 +169,22 @@ export class AuthService {
   }
 
   async provision(input, customer = null) {
-    const username = text(input.username, 'username', 100).toLowerCase();
+    const username = customer ? customerLoginId(customer.id).toLowerCase() : text(input.username, 'username', 100).toLowerCase();
     requireCondition(/^[a-z0-9][a-z0-9._@+-]{2,99}$/.test(username), 422, 'Use a username of 3–100 letters, numbers, dots or underscores.');
-    const displayName = text(input.display_name, 'display name', 100);
-    const password = customer ? randomToken() : passwordValue(input.password);
+    requireCondition(customer || !/^sf2027[0-9]+$/.test(username),422,'SF2027 login IDs are reserved for customer accounts.');
+    const displayName = customer ? customer.name.slice(0,100) : text(input.display_name, 'display name', 100);
+    const password = passwordValue(input.password);
     const email = customer ? null : text(input.email || (username.includes('@') ? username : ''), 'staff email', 254, this.config.authMode === 'supabase').toLowerCase();
     if (email) requireCondition(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), 422, 'Enter a valid staff email.');
     let remoteId = null;
     if (this.config.authMode === 'supabase') {
       const { data, error } = await this.provider(true).auth.admin.createUser(customer
-        ? { phone: customer.phone, phone_confirm: true, user_metadata: { display_name: displayName } }
+        ? { phone: customer.phone, password, phone_confirm: true, user_metadata: { display_name: displayName } }
         : { email, password, email_confirm: true, user_metadata: { display_name: displayName } });
       requireCondition(!error && data.user, 409, 'The authentication account could not be created. Check whether its email or phone is already registered.');
       remoteId = data.user.id;
     }
-    return { username, displayName, passwordHash: customer || this.config.authMode !== 'local' ? null : await hashPassword(password), email, remoteId };
+    return { username, displayName, passwordHash: this.config.authMode !== 'local' ? null : await hashPassword(password), email, remoteId };
   }
 
   async discardRemote(remoteId) {
@@ -333,44 +275,52 @@ export class AuthService {
   async saveCustomer(actor, input) {
     requireRole(actor, 'admin', 'employee');
     await this.retireExpiredCustomers({ phone: mobileNumber(input.phone) });
-    let remoteId = null;
-    try {
-      return await saveCustomerRecord(this.pool, actor, input, async (client, customer) => {
-        const existing = (await client.query('SELECT id,role,active FROM profiles WHERE customer_id=$1', [customer.id])).rows[0];
-        const duplicate = await client.query(`SELECT c.id FROM customers c LEFT JOIN profiles p ON p.customer_id=c.id
-          WHERE c.phone=$1 AND c.id<>$2 AND ((p.role='user' AND p.active) OR (c.deleted_at IS NOT NULL AND c.phone_released_at IS NULL))`, [customer.phone, customer.id]);
-        requireCondition(!duplicate.rowCount, 409, 'This mobile number already has a customer login. Use a different mobile number.');
-        // Editing an existing customer must never re-enable an account disabled by Admin.
-        if (existing) return;
-        const account = await this.provision({
-          username: `customer.${customer.id}.${randomBytes(6).toString('hex')}`,
-          display_name: customer.name.slice(0, 100),
-        }, customer);
-        remoteId = account.remoteId;
-        await client.query(`INSERT INTO profiles(username,display_name,role,auth_user_id,customer_id)
-          VALUES($1,$2,'user',COALESCE($3::uuid,gen_random_uuid()),$4)`, [account.username, account.displayName, remoteId, customer.id]);
-        await audit(client, actor, 'account.created', `Customer OTP login / CUST-${customer.id}`);
-      });
-    } catch (error) {
-      await this.discardRemote(remoteId);
-      throw error;
-    }
+    return saveCustomerRecord(this.pool, actor, input);
   }
 
   async createAccount(actor, input) {
     requireRole(actor, 'admin');
     requireCondition(['employee', 'user'].includes(input.role), 422, 'Choose an employee or customer account.');
     const customer = input.role === 'user' ? await visibleCustomer(this.pool, actor, input.customer_id) : null;
+    if (customer) {
+      const password = passwordValue(input.password);
+      requireCondition(password === input.confirm_password, 422, 'Passwords do not match.');
+      let createdRemoteId = null;
+      try {
+        return await transaction(this.pool, async client => {
+          await visibleCustomer(client, actor, customer.id, true);
+          const existing = (await client.query("SELECT * FROM profiles WHERE customer_id=$1 FOR UPDATE", [customer.id])).rows[0];
+          requireCondition(!existing || (!existing.customer_password_ready && existing.active && !existing.deleted_at), 409, 'This customer already has an account or its account is disabled.');
+          const username = customerLoginId(customer.id).toLowerCase();
+          if (existing) {
+            if (this.config.authMode === 'supabase') {
+              const result = await this.provider(true).auth.admin.updateUserById(existing.auth_user_id, { password });
+              requireCondition(!result.error, 503, 'The customer password could not be set. Try again.');
+            } else await client.query(`INSERT INTO saradha_private.credentials(user_id,password_hash) VALUES($1,$2)
+              ON CONFLICT(user_id) DO UPDATE SET password_hash=EXCLUDED.password_hash`, [existing.id, await hashPassword(password)]);
+            await client.query(`UPDATE profiles SET username=$1,customer_password_ready=true,must_change_password=false,
+              temporary_password_expires_at=NULL,session_version=session_version+1 WHERE id=$2`, [username, existing.id]);
+            await client.query('DELETE FROM saradha_private.sessions WHERE user_id=$1', [existing.id]);
+            await audit(client, actor, 'account.created', `Customer password login / ${username.toUpperCase()}`);
+            return { id: existing.id, username: username.toUpperCase() };
+          }
+          const account = await this.provision(input, customer);
+          createdRemoteId = account.remoteId;
+          const user = (await client.query(`INSERT INTO profiles(username,display_name,role,auth_user_id,customer_id,customer_password_ready)
+            VALUES($1,$2,'user',COALESCE($3::uuid,gen_random_uuid()),$4,true) RETURNING id`,
+            [account.username, account.displayName, account.remoteId, customer.id])).rows[0];
+          if (account.passwordHash) await client.query('INSERT INTO saradha_private.credentials(user_id,password_hash) VALUES($1,$2)', [user.id,account.passwordHash]);
+          await audit(client, actor, 'account.created', `Customer password login / ${username.toUpperCase()}`);
+          return { id: user.id, username: username.toUpperCase() };
+        });
+      } catch (error) {
+        await this.discardRemote(createdRemoteId);
+        throw error;
+      }
+    }
     const account = await this.provision(input, customer);
     try {
       return await transaction(this.pool, async client => {
-        if (customer) {
-          await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`customer-login:${customer.phone}`]);
-          await visibleCustomer(client, actor, customer.id, true);
-          const duplicate = await client.query(`SELECT c.id FROM customers c LEFT JOIN profiles p ON p.customer_id=c.id
-            WHERE p.customer_id=$1 OR (c.phone=$2 AND ((p.role='user' AND p.active) OR (c.deleted_at IS NOT NULL AND c.phone_released_at IS NULL)))`, [customer.id, customer.phone]);
-          requireCondition(!duplicate.rowCount, 409, 'This customer or mobile number already has a customer login.');
-        }
         const user = (await client.query(`INSERT INTO profiles(username,display_name,role,login_email,auth_user_id,customer_id)
           VALUES($1,$2,$3,$4,COALESCE($5::uuid,gen_random_uuid()),$6) RETURNING id`, [account.username, account.displayName, input.role, account.email, account.remoteId, customer?.id || null])).rows[0];
         if (account.passwordHash) await client.query('INSERT INTO saradha_private.credentials(user_id,password_hash) VALUES($1,$2)', [user.id, account.passwordHash]);
@@ -381,6 +331,32 @@ export class AuthService {
       await this.discardRemote(account.remoteId);
       throw error;
     }
+  }
+
+  async changeCustomerMobile(actor, input) {
+    requireRole(actor, 'admin');
+    requireCondition(input.identity_confirmed===true || input.identity_confirmed==='1',422,'Confirm that you checked the customer’s identity.');
+    const phone=mobileNumber(input.phone), reason=text(input.reason,'reason',300);
+    requireCondition(reason.length>=5,422,'Enter a meaningful reason.');
+    return transaction(this.pool,async client=>{
+      const customer=await visibleCustomer(client,actor,input.id,true);
+      requireCondition(phone!==customer.phone,422,'Enter a different mobile number.');
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`customer-login:${phone}`]);
+      const duplicate=await client.query('SELECT id FROM customers WHERE phone=$1 AND id<>$2',[phone,customer.id]);
+      requireCondition(!duplicate.rowCount,409,'That mobile number is already recorded for another customer.');
+      const profile=(await client.query("SELECT * FROM profiles WHERE customer_id=$1 FOR UPDATE",[customer.id])).rows[0];
+      if(profile && this.config.authMode==='supabase') {
+        const result=await this.provider(true).auth.admin.updateUserById(profile.auth_user_id,{phone,phone_confirm:true});
+        requireCondition(!result.error,503,'Mobile change could not be confirmed. Review the customer before retrying.');
+      }
+      await client.query('UPDATE customers SET phone=$1 WHERE id=$2',[phone,customer.id]);
+      if(profile) {
+        await client.query('UPDATE profiles SET session_version=session_version+1 WHERE id=$1',[profile.id]);
+        await client.query('DELETE FROM saradha_private.sessions WHERE user_id=$1',[profile.id]);
+      }
+      await audit(client,actor,'customer.mobile_changed',`CUST-${customer.id} / Admin verified identity. ${reason}`);
+      return {id:customer.id};
+    },true);
   }
 
   async changeAccount(actor, input) {
@@ -405,9 +381,13 @@ export class AuthService {
   }
 
   async resetEmployeePassword(actor,input) {
+    return this.resetAccountPassword(actor, input, 'employee');
+  }
+
+  async resetAccountPassword(actor,input, expectedRole = null) {
     requireRole(actor,'admin');
-    const id=integer(input.id,'employee');
-    requireCondition(input.identity_confirmed===true || input.identity_confirmed==='1',422,'Confirm that you verified the employee’s identity.');
+    const id=integer(input.id,'account');
+    requireCondition(input.identity_confirmed===true || input.identity_confirmed==='1',422,'Confirm that you verified the account holder’s identity.');
     const reason=text(input.reason,'reset reason',300);
     requireCondition(reason.length>=5,422,'Enter a meaningful reset reason.');
     const temporary=passwordValue(input.temporary_password);
@@ -417,43 +397,44 @@ export class AuthService {
     const nextHash=this.config.authMode==='local'?await hashPassword(temporary):null;
     // Commit the restriction first: an uncertain provider response must never leave full access enabled.
     const version=await transaction(this.pool,async client=>{
-      const user=(await client.query("SELECT p.*,c.password_hash FROM profiles p LEFT JOIN saradha_private.credentials c ON c.user_id=p.id WHERE p.id=$1 FOR UPDATE OF p",[id])).rows[0];
-      requireCondition(user?.role==='employee' && user.active && !user.deleted_at,409,'Choose an active employee account.');
+      const user=(await client.query("SELECT p.*,c.password_hash,cu.phone,cu.deleted_at customer_deleted_at FROM profiles p LEFT JOIN saradha_private.credentials c ON c.user_id=p.id LEFT JOIN customers cu ON cu.id=p.customer_id WHERE p.id=$1 FOR UPDATE OF p",[id])).rows[0];
+      requireCondition(['employee','user'].includes(user?.role) && (!expectedRole || user.role===expectedRole) && user.active && !user.deleted_at && !user.customer_deleted_at,409,'Choose an active employee or customer account.');
       if(this.config.authMode==='local') requireCondition(!await verifyPassword(temporary,user.password_hash),422,'Use a different temporary password.');
       await client.query("UPDATE profiles SET must_change_password=true,temporary_password_expires_at=now(),session_version=session_version+1 WHERE id=$1",[id]);
       await client.query('DELETE FROM saradha_private.sessions WHERE user_id=$1',[id]);
-      await audit(client,actor,'employee.password_reset_requested',`STAFF-${id} / ${reason}`);
+      await audit(client,actor,`${user.role==='user'?'customer':'employee'}.password_reset_requested`,`STAFF-${id} / ${reason}`);
+      if(user.role==='user') await visibleCustomer(client,actor,user.customer_id,true);
       return user.session_version+1;
     },true);
     return transaction(this.pool,async client=>{
       const user=(await client.query('SELECT * FROM profiles WHERE id=$1 FOR UPDATE',[id])).rows[0];
-      requireCondition(user?.role==='employee' && user.active && !user.deleted_at && user.session_version===version,409,'The account changed. Review it before resetting again.');
-      if(this.config.authMode==='local') await client.query('UPDATE saradha_private.credentials SET password_hash=$1 WHERE user_id=$2',[nextHash,id]);
+      requireCondition(['employee','user'].includes(user?.role) && (!expectedRole || user.role===expectedRole) && user.active && !user.deleted_at && user.session_version===version,409,'The account changed. Review it before resetting again.');
+      if(this.config.authMode==='local') await client.query('INSERT INTO saradha_private.credentials(user_id,password_hash) VALUES($2,$1) ON CONFLICT(user_id) DO UPDATE SET password_hash=EXCLUDED.password_hash',[nextHash,id]);
       else {
         const changed=await this.provider(true).auth.admin.updateUserById(user.auth_user_id,{password:temporary});
         requireCondition(!changed.error,503,'Password reset could not be confirmed. Account access remains restricted; retry the reset.');
       }
-      const row=(await client.query("UPDATE profiles SET temporary_password_expires_at=now()+interval '30 minutes' WHERE id=$1 RETURNING temporary_password_expires_at",[id])).rows[0];
-      await audit(client,actor,'employee.password_reset',`STAFF-${id} / Temporary password issued; change required`);
+      const row=(await client.query("UPDATE profiles SET customer_password_ready=true,temporary_password_expires_at=now()+interval '30 minutes' WHERE id=$1 RETURNING temporary_password_expires_at",[id])).rows[0];
+      await audit(client,actor,`${user.role==='user'?'customer':'employee'}.password_reset`,`STAFF-${id} / Temporary password issued; change required`);
       return {id,expires_at:row.temporary_password_expires_at};
     },true);
   }
 
   async changePassword(actor, input) {
-    requireRole(actor,'admin','employee');
+    requireRole(actor,'admin','employee','user');
     await this.limit('password-change',String(actor.id),'',10,900);
     const nextPassword=passwordValue(input.new_password);
     requireCondition(nextPassword===input.confirm_password,422,'New passwords do not match.');
     requireCondition(nextPassword!==input.current_password,422,'Choose a password different from your current or temporary password.');
     return transaction(this.pool,async client=>{
-      const profile=(await client.query('SELECT p.*,c.password_hash FROM profiles p LEFT JOIN saradha_private.credentials c ON c.user_id=p.id WHERE p.id=$1 FOR UPDATE OF p',[actor.id])).rows[0];
-      requireCondition(profile?.active && !profile.deleted_at && profile.session_version===actor.session_version,401,'Your account changed. Sign in again.');
+      const profile=(await client.query('SELECT p.*,c.password_hash,cu.phone,cu.deleted_at customer_deleted_at FROM profiles p LEFT JOIN saradha_private.credentials c ON c.user_id=p.id LEFT JOIN customers cu ON cu.id=p.customer_id WHERE p.id=$1 FOR UPDATE OF p',[actor.id])).rows[0];
+      requireCondition(profile?.active && !profile.deleted_at && !profile.customer_deleted_at && profile.session_version===actor.session_version,401,'Your account changed. Sign in again.');
       requireCondition(!profile.must_change_password || new Date(profile.temporary_password_expires_at)>new Date(),401,'Temporary password expired. Ask Admin to reset it again.');
       if(this.config.authMode==='local') {
         requireCondition(await verifyPassword(input.current_password,profile.password_hash),422,'Current password is incorrect.');
         await client.query('UPDATE saradha_private.credentials SET password_hash=$1 WHERE user_id=$2',[await hashPassword(nextPassword),actor.id]);
       } else {
-        const result=await this.provider().auth.signInWithPassword({email:profile.login_email,password:String(input.current_password||'')});
+        const result=await this.provider().auth.signInWithPassword({...(profile.role==='user'?{phone:profile.phone}:{email:profile.login_email}),password:String(input.current_password||'')});
         requireCondition(!result.error && result.data.user?.id===profile.auth_user_id,422,'Current password is incorrect.');
         const changed=await this.provider(true).auth.admin.updateUserById(profile.auth_user_id,{password:nextPassword});
         requireCondition(!changed.error,503,'The password could not be changed.');

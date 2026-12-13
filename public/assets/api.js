@@ -78,11 +78,5 @@ window.SaradhaAPI = Object.freeze({
     catch (error) { if (error.status !== 401) throw error; }
     currentSession = null;
   },
-  requestCustomerOtp(mobile) { return send('/api/auth/otp/request', 'POST', { mobile }); },
-  async verifyCustomerOtp(code) {
-    currentSession = await send('/api/auth/otp/verify', 'POST', { code });
-    return 'ok';
-  },
-  cancelCustomerOtp() {},
   setup(input) { return send('/api/auth/setup', 'POST', input); },
 });

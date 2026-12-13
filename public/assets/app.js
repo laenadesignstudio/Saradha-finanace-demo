@@ -220,7 +220,7 @@ function customerForm(customer = {}) {
     field(t('lblCustPhone'), 'phone', customer.phone, 'tel', `required maxlength="25" ${customer.id ? 'readonly' : ''}`) +
     `<label class="full">${t('lblCustAddress')}<textarea name="address" maxlength="500">${esc(customer.address)}</textarea></label>` +
     (isAdmin ? select(t('employee'), 'assigned_employee_id', employees, customer.assigned_employee_id || '') : '') +
-    `<p class="full">${phrase('புதிய வாடிக்கையாளரைச் சேமிக்கும்போது மொபைல் OTP உள்நுழைவு தானாக உருவாகும். முடக்கப்பட்ட கணக்கை நிர்வாகி மட்டுமே மீண்டும் இயக்க முடியும்.', 'Saving a new customer automatically creates their mobile OTP login. Only Admin can re-enable a disabled account. Existing mobile numbers require the Admin Change mobile verification workflow.')}</p>`;
+    `<p class="full">${phrase('வாடிக்கையாளர் பதிவைச் சேமித்த பிறகு நிர்வாகி SF2027 உள்நுழைவு ஐடி மற்றும் கடவுச்சொல்லை உருவாக்குவார்.', 'Save the customer record first. Admin creates their SF2027 login ID and password in Account & access. Only Admin can reset passwords or re-enable disabled accounts.')}</p>`;
   openDialog(customer.id ? t('edit') : t('modalAddCustTitle'), form('customer', body, t('btnSave')));
 }
 
@@ -437,14 +437,14 @@ function renderAdminOverview(target) {
 
 function renderAccounts(target) {
   const rows = state.accounts.map(account => {
-    const signInName = account.role === 'user' ? byId(state.customers, account.customer_id)?.phone : account.username;
+    const signInName = account.role === 'user' ? account.username.toUpperCase() : account.username;
     const toggle = account.role !== 'admin' ? button(account.active ? 'Disable' : 'Enable', 'toggle-account', account.id,
       `data-active="${account.active ? 0 : 1}"`) : 'Owner account';
     return `<tr><td><strong>${esc(account.display_name)}</strong><small>${esc(signInName || '—')}</small></td>
       <td>${esc(window.SaradhaAPI.portalNames[account.role])}</td><td>${account.customer_id ? 'CUST-' + account.customer_id : '—'}</td>
-      <td><span class="pill ${account.active ? '' : 'void'}">${account.active ? 'Active' : 'Disabled'}</span></td><td>${account.must_change_password ? '<small>Password change required</small>' : ''}${toggle}${account.role === 'employee' && account.active ? button('Reset password','reset-employee-password',account.id) : ''}${account.role === 'employee' ? button(phrase('நீக்கு', 'Delete'), 'trash-record', account.id, 'data-kind="employee"') : ''}</td></tr>`;
+      <td><span class="pill ${account.active ? '' : 'void'}">${account.active ? 'Active' : 'Disabled'}</span></td><td>${account.must_change_password ? '<small>Password change required</small>' : ''}${toggle}${['employee','user'].includes(account.role) && account.active ? button('Reset password','reset-employee-password',account.id) : ''}${account.role === 'employee' ? button(phrase('நீக்கு', 'Delete'), 'trash-record', account.id, 'data-kind="employee"') : ''}</td></tr>`;
   }).join('');
-  target.innerHTML = panel(t('access'), phrase('வாடிக்கையாளர்கள் பதிவு செய்த மொபைல் எண்ணைப் பயன்படுத்தி உள்நுழைவார்கள்.', 'Customers sign in using the mobile number on their customer record.'),
+  target.innerHTML = panel(t('access'), phrase('வாடிக்கையாளர்கள் SF2027 உள்நுழைவு ஐடி மற்றும் கடவுச்சொல்லைப் பயன்படுத்துவார்கள்.', 'Customers use their SF2027 login ID and password. Admin creates logins and resets forgotten passwords.'),
     table([t('thName'), 'Role', t('thCustomer'), t('thStatus'), t('thAction')], rows), button('Create account', 'new-account', '', '', false));
 }
 
@@ -462,11 +462,7 @@ function renderFinancialChecks(target) {
 function mobileChangeForm(id) {
   openDialog('Approve customer mobile change',form('mobile-change-request',`<input type="hidden" name="id" value="${Number(id)}">` +
     field('New mobile number','phone','','tel','required maxlength="25"') +
-    `<label class="full">Reason<textarea name="reason" minlength="5" maxlength="300" required></textarea></label><label class="full"><input type="checkbox" name="identity_confirmed" value="1" required> I checked the existing customer's identity and approve this mobile change.</label><p>The current mobile and login remain unchanged until the new number is verified.</p>`, 'Send verification OTP'));
-}
-function mobileVerificationForm(result) {
-  openDialog('Verify new customer mobile',`${result.code ? `<div class="warning">Local development verification OTP: <strong>${esc(result.code)}</strong></div>` : '<p>Enter the OTP received on the new mobile number.</p>'}` +
-    form('mobile-change-verify',`<input type="hidden" name="request_id" value="${esc(result.request_id)}">` + field('Verification OTP','code','','text','required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"') + '<p>Valid for five minutes, with at most five attempts. Completing verification revokes the previous customer sessions.</p>','Verify and change mobile'));
+    `<label class="full">Reason<textarea name="reason" minlength="5" maxlength="300" required></textarea></label><label class="full"><input type="checkbox" name="identity_confirmed" value="1" required> I checked the existing customer's identity and approve this mobile change.</label><p>Admin approves this contact update after checking identity. The login ID and password stay the same; existing customer sessions will end.</p>`, 'Approve mobile change'));
 }
 
 function renderTrash(target) {
@@ -484,20 +480,21 @@ function renderTrash(target) {
 }
 
 function employeePasswordResetForm(id) {
-  openDialog('Reset employee password',form('employee-password-reset',`<input type="hidden" name="id" value="${Number(id)}">` +
+  openDialog('Reset account password',form('account-password-reset',`<input type="hidden" name="id" value="${Number(id)}">` +
     field('Temporary password','temporary_password','','password','required minlength="12" maxlength="128" autocomplete="new-password"') +
     field('Confirm temporary password','confirm_password','','password','required minlength="12" maxlength="128" autocomplete="new-password"') +
-    '<label class="full">Reason<textarea name="reason" minlength="5" maxlength="300" required></textarea></label><label class="full"><input type="checkbox" name="identity_confirmed" value="1" required> I verified this employee’s identity.</label><p>Share the temporary password privately with the employee. It expires in 30 minutes. Existing sessions will be revoked, and the employee must choose a different password before accessing records.</p>','Reset password'));
+    '<label class="full">Reason<textarea name="reason" minlength="5" maxlength="300" required></textarea></label><label class="full"><input type="checkbox" name="identity_confirmed" value="1" required> I verified this account holder’s identity.</label><p>Share the temporary password privately with the account holder. It expires in 30 minutes. Existing sessions will be revoked, and the account holder must choose a different password before accessing records.</p>','Reset password'));
 }
 
 function newAccountForm() {
-  const linked = new Set(state.accounts.map(account => account.customer_id));
+  const linked = new Set(state.accounts.filter(account => account.customer_password_ready || !account.active).map(account => account.customer_id));
   const customers = [['', 'Choose a customer'], ...state.customers.filter(customer => !linked.has(customer.id)).map(customer => [customer.id, customer.name])];
   const fields = select('Account type', 'role', [['employee', 'Employee'], ['user', 'Customer']]) +
     field('Display name', 'display_name', '', 'text', 'required maxlength="100"') +
     field('Username', 'username', '', 'text', 'required minlength="3" maxlength="100" autocomplete="off"') +
     field('Staff email', 'email', '', 'email', service.config.authMode === 'supabase' ? 'required' : '') +
-    field('Staff initial password', 'password', '', 'password', 'required minlength="12" maxlength="128" autocomplete="new-password"') +
+    field('Initial password', 'password', '', 'password', 'required minlength="12" maxlength="128" autocomplete="new-password"') +
+    field('Confirm customer password', 'confirm_password', '', 'password', 'minlength="12" maxlength="128" autocomplete="new-password"') +
     select('Customer record (customer accounts only)', 'customer_id', customers);
   openDialog('Create account', form('account', fields, 'Create account'));
   updateAccountFields(document.querySelector('form[data-kind=account]'));
@@ -573,11 +570,11 @@ function renderActivity(target) {
 
 function renderAccount() {
   let body = (state.user.must_change_password ? '<div class="warning">Admin reset your password. Enter the temporary password below and choose a different new password to continue. The temporary password expires after 30 minutes.</div>' : '') + details(t('thName'), state.user.display_name) + details('Portal', service.portalNames[space]);
-  if (isStaff) body += form('password',
+  body += form('password',
     field('Current password', 'current_password', '', 'password', 'required autocomplete="current-password"') +
     field('New password', 'new_password', '', 'password', 'required minlength="12" maxlength="128" autocomplete="new-password"') +
     field('Confirm new password', 'confirm_password', '', 'password', 'required minlength="12" maxlength="128" autocomplete="new-password"'), 'Change password and sign out');
-  if (isAdmin && service.config.authMode === 'supabase') body += '<p><a class="button secondary" href="/security.html">Authenticator verification</a></p>';
+
   content.innerHTML = panel(t('myAccount'), '', body);
 }
 
@@ -717,12 +714,11 @@ document.addEventListener('submit', async event => {
       if (!window.confirm('Import this backup into the empty financial workspace?')) return;
     }
     const saved = await api(kind, 'POST', kind === 'settings' ? { ...settingsValues(), ...values } : values);
-    if (kind === 'mobile-change-request') { mobileVerificationForm(saved); return; }
     if (kind === 'password') { window.location.replace(service.signInPath(space)); return; }
     if (dialog.open) dialog.close();
     await refresh();
     navigate(kind === 'loan' ? 'overview' : state.page);
-    toast(kind === 'employee-password-reset' ? 'Temporary password set for 30 minutes. Share it privately; the employee must change it before accessing records.' : kind === 'mobile-change-verify' && saved.cleanup_pending ? 'Mobile changed. Previous provider identity cleanup is pending; check Trash and provider settings.' : phrase('மாற்றங்கள் சேமிக்கப்பட்டன.', 'Changes saved.'));
+    toast(['employee-password-reset','account-password-reset'].includes(kind) ? 'Temporary password set for 30 minutes. Share it privately; the account holder must change it before accessing records.' : kind === 'mobile-change-verify' && saved.cleanup_pending ? 'Mobile changed. Previous provider identity cleanup is pending; check Trash and provider settings.' : phrase('மாற்றங்கள் சேமிக்கப்பட்டன.', 'Changes saved.'));
   } catch (failure) {
     error.textContent = failure.message;
   } finally {
@@ -740,7 +736,7 @@ document.addEventListener('input', event => {
 });
 document.addEventListener('change', event => {
   const target = event.target;
-  if (target.name === 'role' && target.closest('form[data-kind=account]')) updateAccountFields(target.closest('form'));
+  if (['role','customer_id'].includes(target.name) && target.closest('form[data-kind=account]')) updateAccountFields(target.closest('form'));
   if (target.id === 'collection-month') { state.collectionMonth = target.value; renderCollections(); }
   if (target.id === 'schedule-loan') { state.scheduleLoan = target.value; renderEmi(); }
   if (target.id === 'closing-loan') { state.closingLoan = target.value; renderForeclosure(); }
@@ -783,12 +779,22 @@ window.addEventListener('storage', () => {
 openWorkspace();
 function updateAccountFields(form) {
   const customer = form.elements.role.value === 'user';
-  for (const name of ['email', 'password']) {
+  for (const name of ['email', 'username', 'display_name']) {
     const input = form.elements[name];
     input.disabled = customer;
     input.closest('label').hidden = customer;
-    input.required = !customer && (name === 'password' || service.config.authMode === 'supabase');
+    input.required = !customer && (name !== 'email' || service.config.authMode === 'supabase');
   }
+  form.elements.password.required = true;
+  form.elements.confirm_password.closest('label').hidden = !customer;
+  form.elements.confirm_password.disabled = !customer;
+  form.elements.confirm_password.required = customer;
   form.elements.customer_id.disabled = !customer;
   form.elements.customer_id.required = customer;
+  let hint = form.querySelector('[data-customer-login-hint]');
+  if (!hint) {
+    hint = document.createElement('p'); hint.dataset.customerLoginHint = ''; hint.className='full'; form.append(hint);
+  }
+  hint.hidden = !customer;
+  hint.textContent = form.elements.customer_id.value ? `Login ID: SF2027${form.elements.customer_id.value}. Share it and the password privately with the customer.` : 'Choose a customer to generate their SF2027 login ID.';
 }
