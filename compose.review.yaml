@@ -1,0 +1,41 @@
+# Isolated local review only. Always launch with Start Review.command.
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: saradha_review
+      POSTGRES_USER: saradha_review
+      POSTGRES_PASSWORD: ${REVIEW_DB_PASSWORD:?Run Start Review.command}
+    volumes:
+      - review_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saradha_review -d saradha_review"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  app:
+    build: .
+    environment:
+      NODE_ENV: development
+      AUTH_MODE: local
+      SMS_PROVIDER: local
+      SARADHA_REVIEW_MODE: "1"
+      APP_ORIGIN: http://127.0.0.1:8081
+      HOST: 0.0.0.0
+      PORT: "8080"
+      DATABASE_URL: postgresql://saradha_review:${REVIEW_DB_PASSWORD:?Run Start Review.command}@database:5432/saradha_review
+      TOKEN_ENCRYPTION_KEY: ${REVIEW_ENCRYPTION_KEY:?Run Start Review.command}
+      SETUP_KEY: ${REVIEW_SETUP_KEY:?Run Start Review.command}
+      DB_SSL: "false"
+    ports:
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+volumes:
+  review_data:
