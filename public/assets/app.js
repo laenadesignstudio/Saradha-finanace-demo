@@ -462,7 +462,15 @@ function renderFinancialChecks(target) {
 function mobileChangeForm(id) {
   openDialog('Approve customer mobile change',form('mobile-change-request',`<input type="hidden" name="id" value="${Number(id)}">` +
     field('New mobile number','phone','','tel','required maxlength="25"') +
-    `<label class="full">Reason<textarea name="reason" minlength="5" maxlength="300" required></textarea></label><label class="full"><input type="checkbox" name="identity_confirmed" value="1" required> I checked the existing customer's identity and approve this mobile change.</label><p>Admin approves this contact update after checking identity. The login ID and password stay the same; existing customer sessions will end.</p>`, 'Approve mobile change'));
+    `<label class="full">Reason<textarea name="reason" minlength="5" maxlength="300" required></textarea></label><label class="full"><input type="checkbox" name="identity_confirmed" value="1" required> I checked the existing customer's identity and approve this mobile change.</label><p>The current mobile and login remain unchanged until the new number is verified.</p>`, 'Send verification OTP'));
+}
+function mobileVerificationForm(result) {
+  if (result.verification_complete) {
+    openDialog('Complete verified mobile change',form('mobile-change-verify',`<input type="hidden" name="request_id" value="${esc(result.request_id)}"><input type="hidden" name="code" value="000000"><p>This number has already been verified. Complete the pending update without requesting another OTP.</p>`,'Complete update'));
+    return;
+  }
+  openDialog('Verify new customer mobile',`${result.code ? `<div class="warning">Local development verification OTP: <strong>${esc(result.code)}</strong></div>` : '<p>Enter the OTP received on the new mobile number.</p>'}` +
+    form('mobile-change-verify',`<input type="hidden" name="request_id" value="${esc(result.request_id)}">` + field('Verification OTP','code','','text','required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"') + '<p>Valid for five minutes, with at most five attempts. Completing verification revokes the previous customer sessions.</p>','Verify and change mobile'));
 }
 
 function renderTrash(target) {
@@ -714,6 +722,7 @@ document.addEventListener('submit', async event => {
       if (!window.confirm('Import this backup into the empty financial workspace?')) return;
     }
     const saved = await api(kind, 'POST', kind === 'settings' ? { ...settingsValues(), ...values } : values);
+    if (kind === 'mobile-change-request') { mobileVerificationForm(saved); return; }
     if (kind === 'password') { window.location.replace(service.signInPath(space)); return; }
     if (dialog.open) dialog.close();
     await refresh();

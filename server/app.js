@@ -6,6 +6,7 @@ import { AppError, requireCondition } from './errors.js';
 import { readResource, changeTrash, createLoan, recordPayment, voidPayment, editInstallment, saveSettings } from './domain.js';
 import { exportFinancial, importFinancial } from './backup.js';
 import { indiaToday } from './validation.js';
+import { startMobileChange, verifyMobileChange } from './mobile-change.js';
 
 export function createApp(pool, config) {
   const app = express();
@@ -58,7 +59,8 @@ export function createApp(pool, config) {
     const session = await auth.session(request, space, false, resource === 'password');
     auth.checkCsrf(request, session);
     const handlers = {
-      'mobile-change-request': () => auth.changeCustomerMobile(session.user,request.body),
+      'mobile-change-request': () => startMobileChange(auth,session.user,session.tokenHash,request.body),
+      'mobile-change-verify': () => verifyMobileChange(auth,session.user,session.tokenHash,request.body),
       retention: () => auth.runRetention(session.user),
       trash: () => changeTrash(pool, session.user, request.body),
       restore: () => changeTrash(pool, session.user, request.body, true),

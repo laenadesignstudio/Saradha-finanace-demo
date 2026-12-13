@@ -1,3 +1,4 @@
+ALTER TABLE saradha_private.mobile_changes ADD COLUMN phone_verified_at timestamptz;
 -- The SF2027 prefix is a business identifier, not the current calendar year.
 ALTER TABLE public.profiles ADD COLUMN customer_password_ready boolean NOT NULL DEFAULT false;
 -- Refuse conflicting staff identifiers rather than silently changing another account.

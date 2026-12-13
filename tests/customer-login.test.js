@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { createPool,migrate } from '../server/db.js';
 import { loadConfig } from '../server/config.js';
 import { createApp } from '../server/app.js';
+import { startMobileChange,verifyMobileChange } from '../server/mobile-change.js';
 import { AuthService,customerLoginId } from '../server/auth.js';
 
 const source=process.env.TEST_DATABASE_URL;
@@ -115,7 +116,10 @@ test('Customer ID/password migration and full HTTP workflows',async t=>{
   });
   await t.test('Admin mobile edit keeps same login ID, password and identity',async()=>{
    const before=(await pool.query('SELECT auth_user_id,username FROM profiles WHERE id=$1',[profileA])).rows[0];
-   ok(await admin.post('/api/admin/mobile-change-request',{id:ca,phone:'9000000011',reason:'Contact number corrected',identity_confirmed:'1'}));
+   const proof=ok(await admin.post('/api/admin/mobile-change-request',{id:ca,phone:'9000000011',reason:'Contact number corrected',identity_confirmed:'1'}));
+   assert.equal((await pool.query('SELECT phone FROM customers WHERE id=$1',[ca])).rows[0].phone,'+919000000001');
+   assert.equal((await stranger.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code})).status,401);
+   ok(await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code}));
    assert.equal((await a.get('/api/user/bootstrap')).status,401);
    assert.deepEqual((await pool.query('SELECT auth_user_id,username FROM profiles WHERE id=$1',[profileA])).rows[0],before);
    ok(await login(a,'user',customerLoginId(ca),'Changed-customer-password!'));
@@ -153,6 +157,25 @@ test('Customer ID/password migration and full HTTP workflows',async t=>{
    auth.provider=()=>({auth:{signInWithPassword:async input=>{credentials=input;return {data:{user:{id:existing.auth_user_id},session:{access_token:'token',refresh_token:'refresh',expires_at:Math.floor(Date.now()/1000)+3600}},error:null}}}});
    const result=await auth.login({ip:'127.0.0.2'},{append(){}},{space:'user',username:customerLoginId(ca),password:'Changed-customer-password!'});
    assert.equal(credentials.phone,'+919000000011');assert.equal(result.user.customer_id,ca);assert.equal(credentials.email,undefined);
+  });
+  await t.test('Hosted contact verification keeps original password identity and retries uncertain updates without new SMS',async()=>{
+   const actor=(await pool.query("SELECT * FROM profiles WHERE role='admin'")).rows[0];
+   const original=(await pool.query('SELECT * FROM profiles WHERE id=$1',[profileA])).rows[0];
+   const auth=new AuthService(pool,{...config,authMode:'supabase'});let candidateId=randomUUID(),fail=true,sends=0;const deleted=[];const updated=[];
+   const mock={auth:{admin:{createUser:async()=>({data:{user:{id:candidateId}},error:null}),deleteUser:async id=>{deleted.push(id);return {error:null}},updateUserById:async(id,fields)=>{updated.push({id,fields});return fail?{error:{message:'timeout'}}:{error:null}}},signInWithOtp:async()=>{sends++;return {error:null}},verifyOtp:async()=>({error:null,data:{user:{id:candidateId,phone:'+919000000077'},session:{access_token:'proof'}}})}};
+   auth.provider=()=>mock;
+   const session=(await pool.query("SELECT token_hash FROM saradha_private.sessions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1",[actor.id])).rows[0].token_hash;
+   const proof=await startMobileChange(auth,actor,session,{id:ca,phone:'9000000077',identity_confirmed:'1',reason:'Existing approved contact change'});
+   await assert.rejects(verifyMobileChange(auth,actor,session,{request_id:proof.request_id,code:'123456'}),/pending/);
+   assert.equal((await pool.query('SELECT phone FROM customers WHERE id=$1',[ca])).rows[0].phone,'+919000000011');
+   assert((await pool.query('SELECT phone_verified_at FROM saradha_private.mobile_changes WHERE customer_id=$1',[ca])).rows[0].phone_verified_at);
+   fail=false;
+   const retry=await startMobileChange(auth,actor,session,{id:ca,phone:'9000000077',identity_confirmed:'1',reason:'Retry approved contact change'});assert.equal(retry.verification_complete,true);assert.equal(sends,1);
+   await verifyMobileChange(auth,actor,session,{request_id:retry.request_id,code:'000000'});
+   assert(deleted.every(id=>id===candidateId));assert(updated.every(item=>item.id===original.auth_user_id&&!('password' in item.fields)));
+   assert.equal((await pool.query('SELECT auth_user_id FROM profiles WHERE id=$1',[profileA])).rows[0].auth_user_id,original.auth_user_id);
+   assert.equal((await pool.query('SELECT phone FROM customers WHERE id=$1',[ca])).rows[0].phone,'+919000000077');
+   ok(await login(a,'user',customerLoginId(ca),'Changed-customer-password!'));
   });
   await t.test('Customer reset expires; provider failure leaves access restricted',async()=>{
    const auth=new AuthService(pool,{...config,authMode:'supabase'});

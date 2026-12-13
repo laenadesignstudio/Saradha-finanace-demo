@@ -333,32 +333,6 @@ export class AuthService {
     }
   }
 
-  async changeCustomerMobile(actor, input) {
-    requireRole(actor, 'admin');
-    requireCondition(input.identity_confirmed===true || input.identity_confirmed==='1',422,'Confirm that you checked the customer’s identity.');
-    const phone=mobileNumber(input.phone), reason=text(input.reason,'reason',300);
-    requireCondition(reason.length>=5,422,'Enter a meaningful reason.');
-    return transaction(this.pool,async client=>{
-      const customer=await visibleCustomer(client,actor,input.id,true);
-      requireCondition(phone!==customer.phone,422,'Enter a different mobile number.');
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`customer-login:${phone}`]);
-      const duplicate=await client.query('SELECT id FROM customers WHERE phone=$1 AND id<>$2',[phone,customer.id]);
-      requireCondition(!duplicate.rowCount,409,'That mobile number is already recorded for another customer.');
-      const profile=(await client.query("SELECT * FROM profiles WHERE customer_id=$1 FOR UPDATE",[customer.id])).rows[0];
-      if(profile && this.config.authMode==='supabase') {
-        const result=await this.provider(true).auth.admin.updateUserById(profile.auth_user_id,{phone,phone_confirm:true});
-        requireCondition(!result.error,503,'Mobile change could not be confirmed. Review the customer before retrying.');
-      }
-      await client.query('UPDATE customers SET phone=$1 WHERE id=$2',[phone,customer.id]);
-      if(profile) {
-        await client.query('UPDATE profiles SET session_version=session_version+1 WHERE id=$1',[profile.id]);
-        await client.query('DELETE FROM saradha_private.sessions WHERE user_id=$1',[profile.id]);
-      }
-      await audit(client,actor,'customer.mobile_changed',`CUST-${customer.id} / Admin verified identity. ${reason}`);
-      return {id:customer.id};
-    },true);
-  }
-
   async changeAccount(actor, input) {
     requireRole(actor, 'admin');
     const id = integer(input.id, 'account');

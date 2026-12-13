@@ -204,7 +204,8 @@ test('Saradha Finance PostgreSQL and HTTP integration', async t => {
       assert.equal((await otherEmployee.get('/api/employee/bootstrap')).status, 401);
     });
     await t.test('Admin mobile change invalidates customer sessions but preserves login',async()=>{
-      success(await admin.post('/api/admin/mobile-change-request',{id:customerId,phone:'9000000003',reason:'Identity checked by Admin',identity_confirmed:'1'}));
+      const proof=success(await admin.post('/api/admin/mobile-change-request',{id:customerId,phone:'9000000003',reason:'Identity checked by Admin',identity_confirmed:'1'}));
+      success(await admin.post('/api/admin/mobile-change-verify',{request_id:proof.request_id,code:proof.code}));
       assert.equal((await customer.get('/api/user/bootstrap')).status,401);
       success(await customer.post('/api/auth/login',{space:'user',username:`SF2027${customerId}`,password}));
     });
